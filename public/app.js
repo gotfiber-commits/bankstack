@@ -1716,7 +1716,10 @@
         <header class="contact-head">
           <h1>Contact us</h1>
           <p class="lede">Questions about posting jobs, your plan, a listing or your job search? Send us a message and we'll reply by email.</p>
-          <a class="btn secondary" id="contact-mailto" href="${mailto}">Email ${CONTACT_TO}</a>
+          <div class="cta-row">
+            <a class="btn secondary" id="contact-mailto" href="${mailto}">Email ${CONTACT_TO}</a>
+            <a class="btn secondary li-link" id="contact-linkedin" href="https://www.linkedin.com/company/bankjobz" target="_blank" rel="noopener"><svg class="li-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="24" height="24" rx="4" fill="currentColor"/><path style="fill:var(--surface,#fff)" d="M6.5 9.5h2.6V18H6.5zM7.8 5.4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM10.7 9.5h2.5v1.2c.4-.7 1.3-1.4 2.7-1.4 2.8 0 3.3 1.8 3.3 4.2V18h-2.6v-4c0-1 0-2.2-1.3-2.2s-1.6 1-1.6 2.1V18h-2.6z"/></svg>Follow us on LinkedIn</a>
+          </div>
           <p class="vet-note"><b>Veteran-owned small business.</b> A percentage of every sale goes to help veterans in need.</p>
         </header>
 
@@ -1980,12 +1983,15 @@
       else acts.push(`<button class="linkish" type="button" data-billing="invoice">Pay by invoice instead</button>`);
       acts.push(p.cancel_at_period_end
         ? `<button class="btn secondary" type="button" data-plan="resume">Keep my plan</button>`
-        : `<button class="linkish danger" type="button" data-plan="cancel">${p.trialing ? "End free trial" : "Cancel plan"}</button>`);
+        : `<button class="btn secondary btn-danger" type="button" data-plan="cancel">${p.trialing ? "End free trial" : "Cancel plan"}</button>`);
       return `<section class="panel plan-panel"><div>
           <h2 class="dash-title">Hiring plan <span class="plan-how">${esc(how)}</span></h2>
           <p class="plan-use"><b>${p.active_postings}${cap ? ` of ${cap}` : ""}</b> live postings</p>
           ${status}
           <div class="cta-row">${acts.join("")}</div>
+          ${p.cancel_at_period_end ? "" : `<p class="hint cancel-hint">${p.trialing
+            ? "Ending the trial costs nothing. Your postings stay up until the trial's last day."
+            : `Cancel any time, no fees. Your plan runs until ${esc(fmtDate(p.paid_through))}, then your postings come down, and you aren't billed again.`}</p>`}
           <form class="invoice-switch" hidden novalidate>
             <div class="row-2">
               <div class="field"><label for="sw-billing-email">Send invoices to</label><input id="sw-billing-email" name="billing_email" type="email" placeholder="ap@yourbank.com"><span class="hint">Leave blank to keep the current billing email.</span></div>

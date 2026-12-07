@@ -500,6 +500,9 @@ tr.is-new td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .stars button.on { color: var(--brass); }
 .stars button:hover { color: var(--brass); }
 .linkish.danger { color: var(--danger); }
+.btn.secondary.btn-danger { color: var(--danger); border-color: var(--danger); }
+.btn.secondary.btn-danger:hover { background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.cancel-hint { margin-top: 0.5rem; }
 .acct-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
 /* Fields in a pair line up at the top, so one field's hint text doesn't stretch its neighbour. */
 .row-2 { align-items: start; }
@@ -696,6 +699,8 @@ label.check-line[for$="-entry"] input { margin-top: 0.2rem; }
 
 /* Veteran-owned note */
 .site-foot .vet-line { color: var(--fg); font-weight: 600; }
+.li-icon { width: 1.05em; height: 1.05em; flex-shrink: 0; vertical-align: -0.17em; margin-right: 0.35em; }
+.btn .li-icon { width: 1.15em; height: 1.15em; }
 .vet-note { margin: 0.25rem 0 0; padding: 0.6rem 0.85rem; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 4px; font-size: 0.92rem; }
 
 /* Work schedule picker (post and edit forms) */

@@ -1392,11 +1392,21 @@ try {
     ...jobFields, title: "Senior Teller", category: "branch-retail", company: "Soft Gone Bank", source_url: `${BASE}/test/gone-posting`, source_name: "Test" } });
   const softId = r.data.id;
   await sql`UPDATE jobs SET last_checked_at = now() WHERE id NOT IN (${goneId}, ${liveId}, ${softId})`;
+  await sql`UPDATE jobs SET posted_at = now() - interval '20 days', expires_at = now() + interval '2 days' WHERE id = ${liveId}`;
   r = await runLinkCheck({ limit: 3 });
   const statuses = Object.fromEntries((await sql`SELECT id, status FROM jobs WHERE id IN (${goneId}, ${liveId}, ${softId})`).map((x) => [x.id, x.status]));
   check("dead-link check closes a removed posting", r.closed.includes(goneId) && statuses[goneId] === "closed", r);
   check("…and a page that loads but says the job is gone", r.closed.includes(softId) && statuses[softId] === "closed", r);
   check("…and leaves a working one open", statuses[liveId] === "open");
+  const [renewed] = await sql`SELECT EXTRACT(EPOCH FROM expires_at - now()) / 86400 AS days FROM jobs WHERE id = ${liveId}`;
+  check("a listing still up on the employer's site is renewed for another 30 days instead of expiring",
+    r.renewed === 1 && renewed.days > 29.9 && renewed.days <= 30, { r, days: renewed.days });
+  await sql`UPDATE jobs SET posted_at = now() - interval '85 days', expires_at = now() + interval '1 day', last_checked_at = NULL WHERE id = ${liveId}`;
+  await sql`UPDATE jobs SET last_checked_at = now() WHERE id <> ${liveId}`;
+  await runLinkCheck({ limit: 1 });
+  const [capped] = await sql`SELECT EXTRACT(EPOCH FROM expires_at - now()) / 86400 AS days FROM jobs WHERE id = ${liveId}`;
+  check("…but never kept past 90 days from when it was added", capped.days > 4.9 && capped.days <= 5, capped);
+  await sql`UPDATE jobs SET posted_at = now(), expires_at = now() + interval '30 days' WHERE id = ${liveId}`;
   r = await call("POST", `/api/admin/jobs/${goneId}/reopen`, { token: "admin_e2e_token_0123456789abcdef0123" });
   check("admin can reopen a sourced listing", r.status === 200 && (await sql`SELECT status FROM jobs WHERE id = ${goneId}`)[0].status === "open");
   const subB = (await sql`SELECT plan_subscription_id FROM employers WHERE email = 'jobs@tvcu.test'`)[0].plan_subscription_id;
@@ -1983,6 +1993,12 @@ try {
     !jobHtml.includes("HOME-STATIC") && !jobHtml.includes('"WebSite"') && (jobHtml.match(/og:title/g) || []).length === 1
     && (jobHtml.match(/og:image/g) || []).length === 1 && /"JobPosting"/.test(jobHtml));
   check("job pages keep the favicon", /rel="icon" href="\/favicon.svg"/.test(jobHtml));
+  const LI = "https://www.linkedin.com/company/bankjobz";
+  check("LinkedIn: linked from the home page footer and listed in the brand data", homeHtml.includes(`href="${LI}"`) && site && ldBlocks.flat().find((x) => x["@type"] === "Organization")?.sameAs?.includes(LI));
+  check("LinkedIn: job pages keep the footer link", jobHtml.includes(`href="${LI}"`));
+  const banksHtml = await (await fetch(`${BASE}/banks`)).text();
+  check("LinkedIn: the bank directory footer links it too", banksHtml.includes(`href="${LI}"`));
+  check("LinkedIn: links open in a new tab without handing over the page", (homeHtml.match(/href="https:\/\/www.linkedin.com\/company\/bankjobz" target="_blank" rel="noopener"/g) || []).length === 1);
 
   // The admin console stays shut with a short key.
   const realAdmin = process.env.ADMIN_TOKEN;

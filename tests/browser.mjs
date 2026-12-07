@@ -389,6 +389,8 @@ try {
   check("edit saves and returns to Postings", (await emp.textContent("#flash")).includes("Posting updated"));
   check("postings show views and apply rate", /\d+%/.test(await emp.textContent("tr:has-text('Lead Data Architect') td[data-label='Apply rate']")));
 
+  check("the plan card shows a visible Cancel plan button and says what cancelling does",
+    await emp.isVisible("button.btn[data-plan=cancel]") && /Cancel any time, no fees|Ending the trial costs nothing/.test(await emp.textContent(".plan-panel")));
   await emp.click("[data-plan=cancel]");
   check("cancelling the plan asks for a second click instead of a pop-up", (await emp.textContent("[data-plan=cancel]")).includes("Click again to confirm"));
   await emp.click("[data-plan=cancel]");

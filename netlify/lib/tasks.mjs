@@ -59,7 +59,7 @@ export async function runLinkCheck({ limit = 40, timeoutMs = 6000 } = {}) {
     SELECT id, source_url FROM jobs
     WHERE employer_id IS NULL AND status = 'open' AND source_url IS NOT NULL
     ORDER BY last_checked_at NULLS FIRST, id LIMIT ${limit}`;
-  const results = { checked: 0, closed: [], unreachable: 0, aggregator: 0 };
+  const results = { checked: 0, closed: [], renewed: 0, unreachable: 0, aggregator: 0 };
   const check = async (job) => {
     // Third-party job-board links aren't allowed on the board at all: close on sight.
     if (isAggregatorUrl(job.source_url)) {
@@ -88,7 +88,15 @@ export async function runLinkCheck({ limit = 40, timeoutMs = 6000 } = {}) {
     if (status === 404 || status === 410 || gone) {
       await sql`UPDATE jobs SET status = 'closed', last_checked_at = now(), updated_at = now() WHERE id = ${job.id}`;
       results.closed.push(job.id);
+    } else if (status === 200) {
+      // Still up on the employer's own site: keep it listed for another 30 days, but never past
+      // 90 days from when it was added, so a posting a bank forgot to take down doesn't linger forever.
+      await sql`UPDATE jobs SET last_checked_at = now(),
+                  expires_at = GREATEST(expires_at, LEAST(now() + interval '30 days', posted_at + interval '90 days'))
+                WHERE id = ${job.id}`;
+      results.renewed++;
     } else {
+      // Couldn't confirm either way (blocked, timed out, server error): leave the expiry date alone.
       if (!status) results.unreachable++;
       await sql`UPDATE jobs SET last_checked_at = now() WHERE id = ${job.id}`;
     }
