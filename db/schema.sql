@@ -435,3 +435,21 @@ UPDATE jobs SET checkin_sent_at = now() WHERE employer_id IS NOT NULL AND checki
 -- and no reminders or nudges about applications already past the 10-day window.
 UPDATE applications SET closed_notice_at = now() WHERE closed_notice_at IS NULL AND job_id IN (SELECT id FROM jobs WHERE status = 'closed');
 UPDATE applications SET candidate_nudged_at = now(), hr_reminders = 2 WHERE status = 'new' AND first_response_at IS NULL AND candidate_nudged_at IS NULL AND created_at < now() - interval '10 days';
+
+-- Daily job importer (2026-12): listings read from banks' own job boards
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS import_source TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS source_text   TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS summary_by_ai BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS summary_at    TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS jobs_import_source_idx ON jobs (import_source) WHERE import_source IS NOT NULL;
+CREATE TABLE IF NOT EXISTS job_import_sources (
+  key         TEXT PRIMARY KEY,
+  company     TEXT NOT NULL,
+  last_run_at TIMESTAMPTZ,
+  last_ok_at  TIMESTAMPTZ,
+  last_error  TEXT,
+  found       INTEGER,
+  listed      INTEGER,
+  added       INTEGER,
+  closed      INTEGER
+);

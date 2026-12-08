@@ -2122,6 +2122,152 @@ try {
   await sql`DELETE FROM jobs WHERE id IN (${agTeller}, ${agClosed}, ${similar}, ${agQuiet}, ${agBusy})`;
 
   // ================================================================
+  section("Job importer: listings straight from banks' own job boards");
+  const imp = await import("../netlify/lib/importer.mjs");
+  const { FAKE_SOURCES, makeBoards, makeFakeFetch } = await import("./fake-ats.mjs");
+  check("locations: the many ways boards write a place", [
+    ["Depew, NY", "Depew, NY"], ["AZ - Pinetop", "Pinetop, AZ"], ["NJ - Paterson (07504)", "Paterson, NJ"],
+    ["Boulder, Colorado, United States", "Boulder, CO"], ["2355 W Pinnacle Peak Rd, Phoenix, AZ 85027", "Phoenix, AZ"],
+    ["Durham NC - 1855 Hillandale Road", "Durham, NC"], ["Remote", "Remote"], ["3 Locations", ""], ["Madison, WI 53703", "Madison, WI"],
+  ].every(([a, b]) => imp.normalizeLocation(a) === b), [["AZ - Pinetop"], ["Durham NC - 1855 Hillandale Road"]].map(([a]) => imp.normalizeLocation(a)));
+  const pay1 = imp.parsePay("Pay Details: $21.00 - $26.25 USD"), pay2 = imp.parsePay("Base Salary: $45,375.00 – $75,625.00 Salaries may vary");
+  const pay3 = imp.parsePay("Pay: $21.00, flexible based on experience"), pay4 = imp.parsePay("We handle $5 - $10 million loans");
+  check("pay: hourly ranges become yearly, salaries read as-is, loan sizes ignored",
+    pay1.min === 43680 && pay1.max === 54600 && pay2.min === 45375 && pay2.max === 75625 && pay3.min === 43680 && pay4.min === null, [pay1, pay2, pay3, pay4]);
+  check("categories from the title", [
+    ["Teller", "branch-retail"], ["Credit Union Manager", "leadership-admin"], ["Branch Manager", "branch-retail"], ["Mortgage Loan Officer", "lending-credit"], ["BSA/AML Analyst", "risk-compliance"],
+    ["Treasury Management Officer II", "commercial-banking"], ["Trust Officer I", "wealth-trust"], ["Staff Accountant", "finance-accounting"],
+    ["Data Scientist", "data-analytics"], ["IT Support Specialist", "technology"], ["Senior HR Business Partner", "leadership-admin"], ["Wire Transfer Specialist", "operations"],
+  ].every(([t, c]) => imp.categorize(t) === c), [["Credit Union Manager"], ["Branch Manager"], ["Data Scientist"], ["Staff Accountant"]].map(([t]) => `${t}: ${imp.categorize(t)}`));
+  check("Workday's \"posted\" labels", imp.workdayAge("Posted Today") === 0 && imp.workdayAge("Posted Yesterday") === 1
+    && imp.workdayAge("Posted 3 Days Ago") === 3 && imp.workdayAge("Posted 30+ Days Ago") === 31);
+  check("HTML from boards becomes clean text, including Greenhouse's double encoding",
+    imp.htmlToText("&lt;p&gt;You&amp;#39;ll &lt;b&gt;open&lt;/b&gt; accounts.&lt;/p&gt;") === "You'll open accounts.");
+
+  const boards = makeBoards();
+  const fake = makeFakeFetch(boards);
+  globalThis.__bankjobzImportSources = FAKE_SOURCES;
+  globalThis.__bankjobzImportFetch = fake.fetchImpl;
+  const savedAi = process.env.ANTHROPIC_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
+  await sql`DELETE FROM job_import_sources`;
+  let ir = await imp.runImport();
+  const imported = await sql`SELECT * FROM jobs WHERE import_source IS NOT NULL ORDER BY id`;
+  const by = (t, c) => imported.find((j) => j.title === t && (!c || j.company === c));
+  check("first run reads every board and records the one that's down", ir.sources_run === 6 && ir.errors === 1
+    && ir.results.find((r) => r.company === "Broken Board Bank")?.error?.includes("503"), ir.results.map((r) => `${r.company}: ${r.error || r.added}`));
+  check("imports the open, recent, US openings (9 of them)", imported.length === 9, imported.map((j) => `${j.company}: ${j.title}`));
+  check("skips a Canada posting, an unlisted one, and ones over 30 days old",
+    !imported.some((j) => /Toronto|Unlisted|BSA Analyst/.test(`${j.location} ${j.title}`)));
+  check("Workday takes only the newest few from a big bank (max 3)", imported.filter((j) => j.company === "Shoals Community Bank").length === 3);
+  const teller = by("Teller", "Shoals Community Bank");
+  check("each listing links to the posting on the bank's own board", teller?.source_url === "https://shoals.wd5.myworkdayjobs.com/en-US/Careers/job/Florence-AL/Teller_R-100"
+    && teller.apply_url === teller.source_url && teller.source_name === "Shoals Community Bank careers", teller?.source_url);
+  check("…part-time, branch, entry level, with hourly pay turned yearly", teller.employment_type === "part-time" && teller.category === "branch-retail"
+    && teller.entry_level && teller.salary_min === 34320 && teller.salary_max === 39520, teller);
+  const analyst = by("Commercial Credit Analyst");
+  check("Workday \"AL - Muscle Shoals\" reads as Muscle Shoals, AL with the posted salary", analyst?.location === "Muscle Shoals, AL"
+    && analyst.salary_min === 62000 && analyst.salary_max === 78000 && analyst.category === "commercial-banking", analyst);
+  const eng = by("Software Engineer II");
+  check("a remote role from \"2 Locations\" uses the detail page: Remote, technology, core system spotted", eng?.location === "Remote"
+    && eng.work_mode === "remote" && eng.category === "technology" && eng.core_systems.includes("jack-henry-silverlake"), eng && [eng.location, eng.core_systems]);
+  const msr = by("Member Service Representative");
+  check("Greenhouse: credit union, \"Alabama\" → AL, hourly pay range found in double-encoded HTML", msr?.institution_type === "credit-union"
+    && msr.location === "Muscle Shoals, AL" && msr.salary_min === 35360 && msr.salary_max === 41600, msr);
+  const coll = by("Collections Representative"), intern = by("Summer Intern - Finance");
+  check("Lever: posted hourly range, collections → lending, intern → internship, hybrid", coll?.salary_min === 37440 && coll.salary_max === 45760
+    && coll.category === "lending-credit" && intern?.employment_type === "internship" && intern.work_mode === "hybrid" && intern.entry_level, [coll, intern]);
+  const fsr = by("Financial Services Representative");
+  check("SmartRecruiters: public posting link, apply link from the detail", fsr?.source_url === "https://jobs.smartrecruiters.com/PrairieFCU/7440001"
+    && /oga=true/.test(fsr.apply_url) && fsr.location === "Springfield, IL", fsr);
+  const comp = by("Compliance Analyst");
+  check("Ashby: remote role with its compensation summary", comp?.location === "Remote" && comp.salary_min === 70000 && comp.salary_max === 85000
+    && comp.category === "risk-compliance", comp);
+  check("summaries are in our own words, never copied from the posting", imported.every((j) => /own careers site\.$/.test(j.summary)
+    && !j.summary.includes("Process deposits")) && /^Part-time branch and member service role at Shoals Community Bank, on-site in Florence, AL\. Posted pay \$34k–\$40k a year\./.test(teller.summary), teller.summary);
+  check("imported listings last 3 weeks per sighting and count as just checked",
+    imported.every((j) => j.status === "open" && j.last_checked_at && Math.abs(new Date(j.expires_at) - Date.now() - 21 * 864e5) < 36e5));
+  r = await call("GET", "/api/jobs");
+  const pubTeller = (r.data.jobs || r.data).find((j) => j.id === teller.id || String(j.id) === String(teller.id));
+  check("imported listings show on the public board with \"Checked open\", and the raw posting text stays private",
+    pubTeller?.checked_recently === true && !("source_text" in pubTeller) && !("import_source" in pubTeller), pubTeller && Object.keys(pubTeller));
+  r = await call("GET", `/jobs/${teller.id}`);
+  check("the listing's own page shows our summary, not the employer's text", r.status === 200 && r.data.includes("Part-time branch and member service role")
+    && !r.data.includes("Process deposits and withdrawals"));
+
+  // Second run, same day: nothing is due.
+  ir = await imp.runImport();
+  check("a board isn't read again until it's due (about once a day)", ir.sources_run === 0);
+  // A day later: one opening closed on Greenhouse, one new on Lever, the Workday list unchanged.
+  await sql`UPDATE job_import_sources SET last_run_at = now() - interval '21 hours'`;
+  boards.greenhouse = boards.greenhouse.filter((j) => j.id !== 502);
+  boards.lever.push({ id: "aa-3", text: "Branch Manager", categories: { location: "Huntsville, AL", commitment: "Full-Time" },
+    hostedUrl: "https://jobs.lever.co/rivercity/aa-3", createdAt: Date.now(), descriptionPlain: "Lead the branch." });
+  const adminClosed = by("Collections Representative");
+  await sql`UPDATE jobs SET status = 'closed', closed_by = 'admin' WHERE id = ${adminClosed.id}`;
+  ir = await imp.runImport();
+  const afterRun = await sql`SELECT title, status, closed_by FROM jobs WHERE import_source IS NOT NULL`;
+  const st = (t) => afterRun.find((j) => j.title === t);
+  check("next day: an opening the bank took down is closed", st("Mortgage Loan Officer")?.status === "closed" && st("Mortgage Loan Officer").closed_by === "import", st("Mortgage Loan Officer"));
+  check("…a new one is added, with no duplicates of the rest", st("Branch Manager")?.status === "open" && afterRun.length === 10, afterRun.length);
+  check("…and a listing BankJobz took down stays down", st("Collections Representative")?.status === "closed" && st("Collections Representative").closed_by === "admin");
+  check("Workday's partial list (a big bank) never closes listings it didn't see", afterRun.filter((j) => j.status === "open" && /Teller|Analyst|Engineer/.test(j.title)).length >= 3);
+  const [tellerNow] = await sql`SELECT status FROM jobs WHERE id = ${teller.id}`;
+  check("…and keeps the ones it did", tellerNow.status === "open");
+  // The board drops a posting and reopens it later: the listing comes back.
+  await sql`UPDATE job_import_sources SET last_run_at = now() - interval '21 hours'`;
+  boards.greenhouse.push({ id: 502, title: "Mortgage Loan Officer", location: { name: "Florence, AL" }, absolute_url: "https://job-boards.greenhouse.io/tvcu/jobs/502",
+    first_published: new Date(Date.now() - 5 * 864e5).toISOString(), content: "&lt;p&gt;Originate mortgage loans.&lt;/p&gt;" });
+  ir = await imp.runImport({ only: ["greenhouse:tvcu"] });
+  check("a reposted opening reopens its old listing", (await sql`SELECT status FROM jobs WHERE source_url = 'https://job-boards.greenhouse.io/tvcu/jobs/502'`)[0].status === "open"
+    && ir.sources_run === 1);
+  // A job aged past 30 days stays while it's still open on the bank's board.
+  await sql`UPDATE jobs SET posted_at = now() - interval '45 days' WHERE source_url = 'https://jobs.lever.co/rivercity/aa-2'`;
+  boards.lever.find((j) => j.id === "aa-2").createdAt = Date.now() - 45 * 864e5;
+  await imp.runImport({ only: ["lever:rivercity"] });
+  check("an older listing stays up while the bank keeps it open", (await sql`SELECT status FROM jobs WHERE source_url = 'https://jobs.lever.co/rivercity/aa-2'`)[0].status === "open");
+  // The daily link checker leaves imported listings to the importer.
+  await sql`UPDATE jobs SET last_checked_at = NULL WHERE import_source IS NOT NULL`;
+  const { runLinkCheck: rlc } = await import("../netlify/lib/tasks.mjs");
+  await rlc({ limit: 500, timeoutMs: 500 });
+  check("the link checker skips imported listings", (await sql`SELECT COUNT(*)::int n FROM jobs WHERE import_source IS NOT NULL AND last_checked_at IS NULL`)[0].n === 10);
+
+  // AI summaries, when the key is set.
+  process.env.ANTHROPIC_API_KEY = savedAi;
+  const aiBefore = fakeAi.requests.length;
+  const nSum = await imp.aiSummaries(sql, Date.now() + 60000, 2);
+  const [aiRow] = await sql`SELECT summary, summary_by_ai FROM jobs WHERE import_source IS NOT NULL AND summary_by_ai LIMIT 1`;
+  check("with AI on, new listings get a two-sentence summary of the actual work", nSum === 2 && aiRow?.summary_by_ai && /^Greets members/.test(aiRow.summary) && fakeAi.requests.length === aiBefore + 2,
+    { nSum, aiRow });
+  check("…told to use its own words and never invent pay", /never copy phrases/.test(fakeAi.requests.at(-1)?.body.system || ""));
+
+  const aiIds = (await sql`SELECT id FROM jobs WHERE summary_by_ai`).map((x) => x.id);
+  await sql`UPDATE job_import_sources SET last_run_at = now() - interval '21 hours'`;
+  await imp.runImport();
+  check("…and keeps that summary when the listing is renewed", aiIds.length === 2
+    && (await sql`SELECT COUNT(*)::int n FROM jobs WHERE id = ANY(${aiIds}) AND summary_by_ai AND summary LIKE 'Greets members%'`)[0].n === 2);
+
+  // Admin console.
+  r = await call("GET", "/api/admin/imports", { token: "admin_e2e_token_0123456789abcdef0123" });
+  check("admin sees each board: live count, last read, errors", r.status === 200 && r.data.sources.length === 6
+    && r.data.sources.find((x) => x.company === "Broken Board Bank")?.last_error?.includes("503")
+    && r.data.sources.find((x) => x.key === "greenhouse:tvcu")?.live === 2, r.data);
+  await sql`UPDATE job_import_sources SET last_run_at = now() - interval '2 hours'`;
+  r = await call("POST", "/api/admin/import", { token: "admin_e2e_token_0123456789abcdef0123" });
+  check("Import now reads the boards within one request and says how many are left", r.status === 200 && r.data.sources_run >= 1
+    && typeof r.data.remaining === "number", r.data);
+  r = await call("POST", "/api/admin/import", {});
+  check("…admin only", r.status === 401 || r.status === 403, r.status);
+  delete globalThis.__bankjobzImportSources;
+  delete globalThis.__bankjobzImportFetch;
+  await sql`DELETE FROM jobs WHERE import_source IS NOT NULL`;
+  await sql`DELETE FROM job_import_sources`;
+
+  check("every real source is a bank or credit union's own board, each listed once",
+    (await import("../netlify/lib/job-sources.mjs")).JOB_SOURCES.every((s, i, all) => ["workday", "greenhouse", "lever", "smartrecruiters", "ashby"].includes(s.ats)
+      && ["bank", "credit-union"].includes(s.type) && all.findIndex((x) => x.company === s.company) === i));
+
+  // ================================================================
   section("Security headers and rate limits");
   const shared = await import("../netlify/lib/shared.mjs");
   const { staticHeaders } = await import("./local-server.mjs");

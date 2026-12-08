@@ -609,6 +609,11 @@ try {
 
   // ============================================================
   section("Admin console");
+  {
+    const { FAKE_SOURCES, makeBoards, makeFakeFetch } = await import("./fake-ats.mjs");
+    globalThis.__bankjobzImportSources = FAKE_SOURCES;
+    globalThis.__bankjobzImportFetch = makeFakeFetch(makeBoards()).fetchImpl;
+  }
   const adm = await newPage();
   await adm.goto(BASE + "/#admin");
   await adm.fill("#ad-key", "admin_e2e_token_0123456789abcdef0123");
@@ -616,6 +621,20 @@ try {
   await adm.waitForSelector(".admin-figures");
   check("admin figures show $159.99 MRR from one plan with 6 postings", (await adm.textContent(".admin-figures strong")) === "$159.99"
     && (await adm.textContent(".admin-figures")).includes("1paying plans"));
+  await adm.waitForSelector("#import-table tbody tr");
+  check("the job importer lists every board, not yet read", (await adm.locator("#import-table tbody tr").count()) === 6
+    && (await adm.textContent("#import-table")).includes("Not yet"));
+  await adm.click("#run-import");
+  await adm.waitForSelector("#act-msg:has-text('Import done')", { timeout: 30000 });
+  check("Import now pulls the openings and reports what happened", /Import done: 9 new listings, 0 closed, 1 board couldn't be read/.test(await adm.textContent("#act-msg")),
+    await adm.textContent("#act-msg"));
+  check("…and the table shows live counts and the board that's down", (await adm.textContent('[data-import-row="greenhouse:tvcu"]')).includes("OK · 2 open")
+    && (await adm.textContent('[data-import-row="greenhouse:broken"]')).includes("503"));
+  await shot(adm, "09b-admin-importer");
+  await stack.sql`DELETE FROM jobs WHERE import_source IS NOT NULL`;
+  await stack.sql`DELETE FROM job_import_sources`;
+  delete globalThis.__bankjobzImportSources;
+  delete globalThis.__bankjobzImportFetch;
   check("billing setup shows the plan Stripe is charging", (await adm.textContent(".billing-setup")).includes("+$15")
     && (await adm.inputValue("#bill-extra")) === "15.00");
   const firstSourced = adm.locator('[data-admin="close"][data-direct="false"]').first();

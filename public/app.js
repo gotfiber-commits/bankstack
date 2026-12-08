@@ -2686,6 +2686,11 @@
           <div><strong>${((d.directory?.banks || 0) + (d.directory?.credit_unions || 0)).toLocaleString()}</strong><span>institutions in the directory (${d.directory?.banks || 0} banks, ${d.directory?.credit_unions || 0} CUs)</span></div>
         </div>
           <section class="panel" id="admin-traffic"><h2>Site traffic</h2><p class="source-note">Loading…</p></section>
+        <section class="panel" id="admin-imports">
+          <div class="dash-head"><h2>Job importer</h2><button class="btn" id="run-import" type="button">Import now</button></div>
+          <p class="source-note">Every hour, BankJobz reads the open positions on these banks' and credit unions' own job boards: new openings are added, and listings they take down are closed. Each board is read about once a day.</p>
+          <div id="import-table"><p class="source-note">Loading…</p></div>
+        </section>
         <section class="panel" id="admin-claims">
           <h2>Claims to review</h2>
           ${(d.claims || []).length ? `<ul class="inbox">${d.claims.map((c) => `<li>
@@ -2851,6 +2856,37 @@
     document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
       try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; } catch { b.textContent = "Select and copy"; }
     }));
+    const showImports = async () => {
+      const box = document.getElementById("import-table");
+      if (!box) return;
+      try {
+        const { sources } = await api("/api/admin/imports", { admin: true });
+        const live = sources.reduce((a, s) => a + s.live, 0);
+        box.innerHTML = `<p><b>${live}</b> imported listings live from <b>${sources.filter((s) => s.live).length}</b> of ${sources.length} job boards.</p>
+          <div class="table-wrap"><table class="stack-table"><thead><tr><th>Institution</th><th>Board</th><th>Live</th><th>Last read</th><th>Status</th></tr></thead><tbody>
+          ${sources.map((s) => `<tr data-import-row="${esc(s.key)}"><td>${esc(s.company)}</td><td>${esc(s.ats)}</td><td>${s.live}</td>
+            <td>${s.last_run_at ? esc(fmtDate(s.last_run_at)) : "Not yet"}</td>
+            <td>${s.last_error ? `<span class="danger">${esc(s.last_error)}</span>` : s.last_ok_at ? `OK · ${s.found} open` : "Waiting"}</td></tr>`).join("")}
+          </tbody></table></div>`;
+      } catch (err) { box.innerHTML = `<p class="msg error">${esc(err.message)}</p>`; }
+    };
+    showImports();
+    document.getElementById("run-import").addEventListener("click", async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      let added = 0, closed = 0, errors = 0, rounds = 0;
+      try {
+        for (;;) {
+          const r = await api("/api/admin/import", { method: "POST", admin: true });
+          added += r.added; closed += r.closed; errors += r.errors; rounds++;
+          say(`Importing… ${added} added, ${closed} closed so far${r.remaining ? `, ${r.remaining} boards to go` : ""}.`);
+          if (!r.remaining || !r.sources_run || rounds > 40) break;
+        }
+        await loadJobs(); await showImports();
+        say(`Import done: ${added} new listings, ${closed} closed${errors ? `, ${errors} board${errors === 1 ? "" : "s"} couldn't be read (see the table)` : ""}.`);
+      } catch (err) { say(err.message); }
+      b.disabled = false;
+    });
     document.getElementById("run-maint").addEventListener("click", async (e) => {
       e.target.disabled = true; say("Checking listings. This can take up to a minute…");
       try {

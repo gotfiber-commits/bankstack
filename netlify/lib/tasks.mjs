@@ -57,7 +57,7 @@ export async function runLinkCheck({ limit = 40, timeoutMs = 6000 } = {}) {
   const sql = db();
   const jobs = await sql`
     SELECT id, source_url FROM jobs
-    WHERE employer_id IS NULL AND status = 'open' AND source_url IS NOT NULL
+    WHERE employer_id IS NULL AND status = 'open' AND source_url IS NOT NULL AND import_source IS NULL  -- the importer keeps its own listings current
     ORDER BY last_checked_at NULLS FIRST, id LIMIT ${limit}`;
   const results = { checked: 0, closed: [], renewed: 0, unreachable: 0, aggregator: 0 };
   const check = async (job) => {

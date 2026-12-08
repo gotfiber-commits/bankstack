@@ -12,6 +12,7 @@ import {
   findInstitutionId, isAggregatorUrl,
 } from "../lib/shared.mjs";
 import { runLinkCheck, closeExpired } from "../lib/tasks.mjs";
+import { runImport, importStatus } from "../lib/importer.mjs";
 import { planPrice, describePrice, monthlyCents, createPlanPrice, closePostings, planLive, reconcilePlans, remindTrials, BillingError } from "../lib/billing.mjs";
 import { decideClaim } from "../lib/claims.mjs";
 import { sendEmail, layout, esc } from "../lib/email.mjs";
@@ -172,7 +173,22 @@ export default async (req) => {
     }
   }
 
+  if (req.method === "GET" && path === "/api/admin/imports") {
+    try { return json({ sources: await importStatus() }); }
+    catch (err) {
+      if (/job_import_sources|import_source/.test(String(err.message))) return fail("Run db/add-job-importer-2026-12.sql in Neon to turn on the job importer.", 503);
+      throw err;
+    }
+  }
+
   if (req.method !== "POST") return fail("Method not allowed", 405);
+
+  // Runs the importer for whatever is due, within one request's time limit. The console calls it
+  // repeatedly until nothing is left, so "Import now" works through every source.
+  if (path === "/api/admin/import") {
+    const r = await runImport({ budgetMs: 8500, reserveMs: 4000, everyHours: 1 });
+    return json({ ...r, remaining: Math.max(0, r.sources_due - r.sources_run) });
+  }
 
   if (path === "/api/admin/maintenance") {
     const plans = await reconcilePlans().catch(() => 0);

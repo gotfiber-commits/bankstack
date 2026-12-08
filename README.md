@@ -193,3 +193,15 @@ npm run test:browser      # 115 checks clicking through the real pages, desktop 
 - **Automated sourcing**: a scheduled function pulling bank tech roles from public ATS feeds (Workday, Greenhouse, Lever career pages of target banks).
 - **Featured upgrade** (e.g. +$49 to pin a posting to the top of the landing page).
 - **Employer team seats** (several recruiters per bank).
+
+## Job importer (live listings from banks' own job boards)
+
+`netlify/functions/import-jobs.mjs` runs every hour. It reads open positions from the banks' and credit
+unions' own job boards listed in `netlify/lib/job-sources.mjs` (Workday, Greenhouse, Lever, SmartRecruiters,
+Ashby). New openings are added and listings the institution takes down are closed. Each board is read about
+once a day, and each listing links to the posting on the institution's own site. Summaries are written in
+BankJobz's own words (by AI when `ANTHROPIC_API_KEY` is set, `AI_IMPORT_DAILY` caps it, default 150 a day).
+
+To add an institution, copy its board's identifiers from the board's real web address into `job-sources.mjs`.
+The admin console's **Job importer** panel shows each board's status, and **Import now** runs it on demand.
+Setup: run `db/add-job-importer-2026-12.sql` in Neon once.
