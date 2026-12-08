@@ -61,6 +61,8 @@ try {
   await emp.waitForSelector(".home-hero h1");
   check("headline shows", (await emp.textContent(".home-hero h1")).includes("banks and credit unions"));
   check("live figures come from the database", (await emp.textContent(".figures-grid strong")) === String(SEED_LEN));
+  check("the BankJobz Promise shows on the home page", (await emp.textContent(".promise-band h2")) === "Real bank jobs. Real pay. Real replies."
+    && (await emp.locator(".promise-grid > div").count()) === 3);
   // The Content-Security-Policy is live (served from netlify.toml): the boot script ran, the web fonts
   // loaded through it, and a script injected into the page is refused.
   const csp = await emp.evaluate(async () => {
@@ -389,9 +391,25 @@ try {
   await emp.click(".app-card [data-save-notes]");
   await emp.waitForSelector("#act-msg:has-text('Notes saved')");
   check("private notes save", (await stack.sql`SELECT notes FROM applications WHERE name = 'Jordan Lee'`)[0].notes.startsWith("Strong on SilverLake"));
+  check("a new applicant shows the reply clock", /Reply within 10 days/.test(await emp.textContent(".app-card .reply-clock")));
+  check("the Hiring Agent stage-email box is on by default", await emp.isChecked("#ap-notify"));
+  await emp.click(".app-card summary:has-text('Reply to Jordan')");
+  await emp.waitForFunction(() => document.querySelector(".app-card [data-reply-message]")?.value.length > 20);
+  check("opening Reply drafts a message for the stage", /Senior Data Architect/.test(await emp.inputValue(".app-card [data-reply-subject]"))
+    && /^Hi /.test(await emp.inputValue(".app-card [data-reply-message]")));
+  await emp.fill(".app-card [data-reply-message]", "Hi Jordan,\n\nThanks for applying. Are you free for a call Thursday?\n\nPat");
+  await shot(emp, "06b-reply-draft");
+  await emp.click(".app-card [data-send-reply]");
+  await emp.waitForSelector("#act-msg:has-text('Reply sent to Jordan Lee')");
+  const sentReply = stack.outbox().findLast((m) => m.to === "jordan@example.test" && /free for a call Thursday/.test(m.text || ""));
+  check("Send emails the edited reply, with the employer as reply-to", !!sentReply && !!sentReply.replyTo);
+  check("…and the reply clock clears", (await emp.locator(".app-card .reply-clock").count()) === 0
+    && !!(await stack.sql`SELECT first_response_at FROM applications WHERE name = 'Jordan Lee'`)[0].first_response_at);
   await emp.selectOption(".app-card select.stage", "interview");
   await emp.waitForSelector("#act-msg:has-text('moved to Interview')");
   check("stage changed to Interview", (await stack.sql`SELECT status FROM applications WHERE name = 'Jordan Lee'`)[0].status === "interview");
+  check("…and the Hiring Agent emailed Jordan the invitation", (await emp.textContent("#act-msg")).includes("emailed them")
+    && stack.outbox().some((m) => m.to === "jordan@example.test" && /would like to interview you/.test(m.subject)));
   await emp.selectOption("#ap-stage", "");
   await emp.fill("#ap-q", "nobody-matches");
   check("search filters the list", (await emp.locator(".app-card").count()) === 0);
@@ -442,18 +460,27 @@ try {
   await emp.goto(BASE + "/#dashboard");
   await emp.waitForSelector("[data-dtab=account]");
   await emp.click("[data-dtab=account]");
-  await emp.waitForSelector("#sec-totp-on");
-  check("Account tab has a Plan & billing section with a Cancel plan button",
+  await emp.waitForSelector("#sec-agent");
+  check("Hiring Agent reminders are on by default", await emp.isChecked("#sec-agent"));
+  await emp.uncheck("#sec-agent");
+  await emp.waitForSelector("#sec-msg:has-text('Hiring Agent reminders off')");
+  check("…and can be turned off", (await stack.sql`SELECT agent_reminders FROM employers WHERE agent_reminders = false`).length === 1);
+  await emp.check("#sec-agent");
+  await emp.waitForSelector("#sec-msg:has-text('Hiring Agent reminders on')");
+  await emp.click("[data-dtab=billing]");
+  await emp.waitForSelector("#billing-panel");
+  check("Plan & billing has its own tab, with a Cancel plan button",
     (await emp.textContent("#billing-panel")).includes("Plan & billing") && await emp.isVisible("#billing-panel [data-plan=cancel]"));
   await emp.click("#billing-panel [data-plan=cancel]");
   check("…which asks for a second click", (await emp.textContent("#billing-panel [data-plan=cancel]")).includes("Click again to confirm"));
   await emp.click("#billing-panel [data-plan=cancel]");
   await emp.waitForSelector("#billing-panel [data-plan=resume]");
   check("…cancels the plan and says it won't bill again", /Your plan is cancelled/.test(await emp.textContent("#billing-panel")));
-  await shot(emp, "06d-account-billing");
+  await shot(emp, "06d-plan-billing-tab");
   await emp.click("#billing-panel [data-plan=resume]");
   await emp.waitForSelector("#billing-panel [data-plan=cancel]");
   check("…and Keep my plan undoes it", true);
+  await emp.click("[data-dtab=account]");
   await emp.waitForSelector("#sec-totp-on");
   check("security shows email codes as the current second step", (await emp.textContent("#security-box")).includes("Email code"));
   await emp.click("#sec-totp-on");

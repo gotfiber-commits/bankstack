@@ -7,7 +7,15 @@ import { aiEnabled } from "../lib/ai.mjs";
 const PUBLIC_FIELDS = `id, title, company, institution_type, location, work_mode, employment_type, category,
   salary_min, salary_max, summary, description, apply_url, source_name, source_url, core_systems, licenses,
   is_featured, posted_at, entry_level, (employer_id IS NOT NULL) AS direct,
-  CASE WHEN employer_id IS NULL THEN (SELECT i.slug FROM institutions i WHERE i.id = jobs.institution_id AND i.active) END AS institution_slug`;
+  CASE WHEN employer_id IS NULL THEN (SELECT i.slug FROM institutions i WHERE i.id = jobs.institution_id AND i.active) END AS institution_slug,
+  -- BankJobz Promise badges: a sourced listing re-checked against the employer's own page in the
+  -- last 36 hours, and an employer that has answered at least 80% of applicants within 10 days.
+  (employer_id IS NULL AND last_checked_at > now() - interval '36 hours') AS checked_recently,
+  CASE WHEN employer_id IS NOT NULL THEN (
+    SELECT CASE WHEN COUNT(*) >= 3 AND COUNT(*) FILTER (WHERE a.first_response_at <= a.created_at + interval '10 days') >= 0.8 * COUNT(*) THEN true ELSE false END
+    FROM applications a JOIN jobs j2 ON j2.id = a.job_id
+    WHERE j2.employer_id = jobs.employer_id AND a.created_at > now() - interval '180 days' AND a.created_at < now() - interval '10 days'
+  ) ELSE false END AS replies_fast`;
 
 export default async (req, context) => {
   if (req.method !== "GET") return fail("Method not allowed", 405);

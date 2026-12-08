@@ -220,6 +220,18 @@
   }
 
   // ---------- shared pieces ----------
+  // BankJobz Promise badges (see /api/jobs): checked against the employer's own page, or an
+  // employer that answers its applicants.
+  const promiseTags = (j) => (j.checked_recently ? '<span class="tag promise" title="BankJobz re-checked this posting on the employer\'s own site in the last day">✓ Checked open</span>' : "")
+    + (j.replies_fast ? '<span class="tag promise" title="This employer answers at least 80% of applicants within 10 days">✓ Replies fast</span>' : "");
+  const firstWord = (s) => String(s || "").trim().split(/\s+/)[0] || "";
+  // The BankJobz reply promise, on each applicant still waiting: days waited, and the reply-by date.
+  function replyClock(a) {
+    if (a.status !== "new" || a.first_response_at) return "";
+    const days = Math.floor((Date.now() - Date.parse(a.created_at)) / 864e5);
+    const left = 10 - days;
+    return `<span class="reply-clock${left <= 2 ? " late" : ""}">${left > 0 ? `Reply within ${left} day${left === 1 ? "" : "s"}` : `Waiting ${days} days`}</span>`;
+  }
   function jobRow(j) {
     const pay = salary(j);
     return `<li><a class="job-row" href="${jobHref(j.id)}">
@@ -227,7 +239,7 @@
         <span class="job-title">${esc(j.title)}</span>
         <span class="job-meta">${esc(j.company)} · ${esc(j.location)}</span>
         <span class="tags">
-          ${j.direct ? '<span class="tag direct">Direct</span>' : ""}
+          ${j.direct ? '<span class="tag direct">Direct</span>' : ""}${promiseTags(j)}
           ${isInternship(j) ? '<span class="tag early">Internship</span>' : isEntry(j) ? '<span class="tag early">Entry level</span>' : ""}
           <span class="tag">${esc(CATEGORIES[j.category] || j.category)}</span>
           <span class="tag">${esc(MODES[j.work_mode] || j.work_mode)}</span>
@@ -711,6 +723,18 @@
         </div>
       </section>
 
+      <section class="band promise-band" aria-labelledby="promise-h">
+        <div class="wrap">
+          <p class="eyebrow">The BankJobz Promise</p>
+          <h2 class="section-title" id="promise-h">Real bank jobs. Real pay. Real replies.</h2>
+          <div class="promise-grid">
+            <div><h3>Real bank jobs</h3><p>Banks and credit unions only. Listings link to the institution's own careers site, and we check every link daily, so closed jobs come down.</p></div>
+            <div><h3>Real pay</h3><p>Pay ranges shown on the listing wherever the employer posts them, so you know the range before you apply.</p></div>
+            <div><h3>Real replies</h3><p>Employers here commit to answer every applicant within 10 days. Our Hiring Agent reminds them, keeps you posted at each stage, and points you to similar roles if a job closes.</p></div>
+          </div>
+        </div>
+      </section>
+
       <section class="band">
         <div class="wrap two-up">
           <div class="audience">
@@ -724,7 +748,7 @@
           <div class="audience">
             <p class="eyebrow">For banks and credit unions</p>
             <h2>Reach candidates who already speak your language.</h2>
-            <p>Skip general job boards full of applicants who've never worked in a bank. One plan — ${fmtMoney(PLAN.base_cents)} a month for up to ${PLAN.base_limit} roles — then review applicants and résumés in your dashboard, and stop whenever it's filled.</p>
+            <p>Skip general job boards full of applicants who've never worked in a bank. One plan — ${fmtMoney(PLAN.base_cents)} a month for up to ${PLAN.base_limit} roles — and a Hiring Agent that drafts your replies, keeps candidates updated and tells you who's waiting.</p>
             <a class="text-link" href="#post">Post a job →</a>
           </div>
         </div>
@@ -762,7 +786,9 @@
             <ul>
               <li>Featured above sourced listings</li>
               <li>Applicants and résumés in your dashboard, with an email for each one</li>
-              <li>Move candidates through stages from New to Hired</li>
+              <li>Move candidates through stages from New to Hired; the Hiring Agent emails them each update</li>
+              <li>One-click reply drafts, reminders when applicants wait, and a Monday report of views and applicants</li>
+              <li>A "Replies fast" badge on your listings when you answer within 10 days</li>
               <li>Close a posting and post another any time — no extra charge within your plan</li>
               <li>Monthly or yearly${PLAN.yearly ? " (two months free)" : ""}; pay by card or by invoice</li>
               <li>Cancel any time; postings stay up through the period you've paid for</li>
@@ -950,7 +976,7 @@
       <div class="wrap detail">
         <article style="display:grid;gap:1.1rem;min-width:0">
           <a class="back" href="#jobs">← All positions</a>
-          <span class="job-id">${jobCode(j.id)}${j.direct ? ' · <span class="tag direct">Direct</span>' : ""}</span>
+          <span class="job-id">${jobCode(j.id)}${j.direct ? ' · <span class="tag direct">Direct</span>' : ""} ${promiseTags(j)}</span>
           <h1>${esc(j.title)}</h1>
           <p class="lede">${esc(j.summary)}</p>
           <dl class="facts">
@@ -1274,6 +1300,7 @@
       view.innerHTML = `<div class="wrap post-page">${postIntro(`<ul class="ticks">
           <li>Your own dashboard: postings, applicants, notes and billing</li>
           <li>Applicants by email and in one place, with résumés</li>
+          <li>A Hiring Agent that drafts replies, updates candidates and reminds you who's waiting</li>
           <li>Protected sign-in: password plus a one-time code</li></ul>`)}${authCard("signup")}</div>`;
       bindAuth(() => { location.hash = "post"; route(); });
       return;
@@ -1849,7 +1876,7 @@
   }
   const downloadResume = (appId, name, btn) => downloadAuthed(`/api/employer/applications/${appId}/resume`, name || "resume", btn);
 
-  const DASH_TABS = [["overview", "Overview"], ["postings", "Postings"], ["applicants", "Applicants"], ["talent", "Talent pool"], ["account", "Account & security"]];
+  const DASH_TABS = [["overview", "Overview"], ["postings", "Postings"], ["applicants", "Applicants"], ["talent", "Talent pool"], ["billing", "Plan & billing"], ["account", "Account & security"]];
   const stars = (n) => [1, 2, 3, 4, 5].map((i) => `<span aria-hidden="true">${i <= (n || 0) ? "★" : "☆"}</span>`).join("");
 
   async function viewDashboard(tab) {
@@ -1908,7 +1935,7 @@
 
     const renderTab = () => {
       const body = document.getElementById("dash-body");
-      ({ overview: tabOverview, postings: tabPostings, applicants: tabApplicants, talent: tabTalent, account: tabAccount })[state.dashTab](body);
+      ({ overview: tabOverview, postings: tabPostings, applicants: tabApplicants, talent: tabTalent, billing: tabBilling, account: tabAccount })[state.dashTab](body);
     };
 
     // ----- Overview -----
@@ -2128,6 +2155,8 @@
           <select id="ap-sort" aria-label="Sort"><option value="new">Newest first</option><option value="rating"${state.appSort === "rating" ? " selected" : ""}>Highest rated</option></select>
           <button class="btn secondary" id="ap-export" type="button">Export CSV</button>
         </div>
+        <label class="check-line agent-line"><input type="checkbox" id="ap-notify"${state.appNotify === false ? "" : " checked"}>
+          Hiring Agent: email candidates when I move them to Reviewing, Interview or Not selected</label>
         <p class="source-note" id="ap-count"></p>
         <div id="ap-list" class="app-list"></div>`;
       const draw = () => {
@@ -2142,7 +2171,8 @@
         document.getElementById("ap-list").innerHTML = list.length ? list.map((a) => `
           <article class="app-card${a.status === "new" ? " is-new" : ""}" data-app-card="${a.id}">
             <div class="app-top">
-              <div><b class="app-name">${esc(a.name)}</b> <span class="source-note">applied for ${esc(a.job_title)} · ${esc(fmtDate(a.created_at))}</span></div>
+              <div><b class="app-name">${esc(a.name)}</b> <span class="source-note">applied for ${esc(a.job_title)} · ${esc(fmtDate(a.created_at))}</span>
+                ${replyClock(a)}</div>
               <div class="app-controls">
                 <div class="stars" role="group" aria-label="Rating">${[1, 2, 3, 4, 5].map((i) => `<button type="button" data-rate="${i}" aria-label="${i} star${i > 1 ? "s" : ""}" class="${i <= (a.rating || 0) ? "on" : ""}">★</button>`).join("")}</div>
                 <select class="stage" data-app="${a.id}" aria-label="Stage for ${esc(a.name)}">${options(STAGES, a.status)}</select>
@@ -2156,6 +2186,14 @@
             </div>
             ${a.nmls_id ? `<div class="app-nmls">${nmlsBadge(a.nmls_id, a.nmls_status)}</div>` : ""}
             ${a.cover_note ? `<details><summary>Their note</summary><p class="prose">${esc(a.cover_note)}</p></details>` : ""}
+            <details class="reply-box" data-reply-box><summary>Reply to ${esc(firstWord(a.name))}${a.last_reply_at ? ` <span class="source-note">(last replied ${esc(fmtDate(a.last_reply_at))})</span>` : ""}</summary>
+              <div class="cta-row"><button class="btn secondary" data-draft type="button">Draft reply</button>
+                <span class="source-note">The Hiring Agent drafts a reply for this stage. Edit anything, then send.</span></div>
+              <div class="field"><label>Subject<input data-reply-subject maxlength="150"></label></div>
+              <div class="field"><label>Message<textarea data-reply-message rows="7" maxlength="5000"></textarea></label></div>
+              <div class="cta-row"><button class="btn" data-send-reply type="button">Send to ${esc(firstWord(a.name))}</button>
+                <span class="source-note">Sent from BankJobz with your email as reply-to, so answers come to you.</span></div>
+            </details>
             <details${a.notes ? " open" : ""}><summary>Your private notes${a.notes ? "" : " (only your team sees these)"}</summary>
               <textarea data-notes rows="3" maxlength="5000" placeholder="Interview notes, follow-ups…">${esc(a.notes || "")}</textarea>
               <button class="btn secondary" data-save-notes type="button">Save notes</button>
@@ -2175,15 +2213,48 @@
         body.querySelectorAll("select.stage").forEach((s) => s.addEventListener("change", async () => {
           s.disabled = true;
           try {
-            await api(`/api/employer/applications/${s.dataset.app}/status`, { method: "POST", auth: true, body: JSON.stringify({ status: s.value }) });
+            const notify = document.getElementById("ap-notify")?.checked !== false;
+            const r = await api(`/api/employer/applications/${s.dataset.app}/status`, { method: "POST", auth: true, body: JSON.stringify({ status: s.value, notify }) });
             const app = d.applications.find((x) => String(x.id) === s.dataset.app);
             d.pipeline[app.status]--; d.pipeline[s.value]++;
             app.status = s.value;
-            s.closest(".app-card").classList.toggle("is-new", s.value === "new");
-            say(`${app.name} moved to ${STAGES[s.value]}.`);
+            if (s.value !== "new") app.first_response_at ||= new Date().toISOString();
+            const card = s.closest(".app-card");
+            card.classList.toggle("is-new", s.value === "new");
+            card.querySelector(".reply-clock")?.remove();
+            say(`${app.name} moved to ${STAGES[s.value]}.${r.notified ? " The Hiring Agent emailed them the update." : ""}`);
           } catch (err) { say(err.message); }
           s.disabled = false;
         }));
+        body.querySelectorAll("[data-reply-box]").forEach((box) => {
+          const card = box.closest("[data-app-card]");
+          const app = d.applications.find((x) => String(x.id) === card.dataset.appCard);
+          const subj = box.querySelector("[data-reply-subject]"), msgEl = box.querySelector("[data-reply-message]");
+          const draft = async (b) => {
+            b.disabled = true; b.textContent = "Drafting…";
+            try {
+              const r = await api(`/api/employer/applications/${app.id}/draft`, { method: "POST", auth: true, body: JSON.stringify({ stage: app.status }) });
+              subj.value = r.subject; msgEl.value = r.message;
+            } catch (err) { say(err.message); }
+            b.disabled = false; b.textContent = "Draft again";
+          };
+          box.addEventListener("toggle", () => { if (box.open && !msgEl.value) draft(box.querySelector("[data-draft]")); });
+          box.querySelector("[data-draft]").addEventListener("click", (e) => draft(e.currentTarget));
+          box.querySelector("[data-send-reply]").addEventListener("click", async (e) => {
+            const b = e.currentTarget;
+            b.disabled = true;
+            try {
+              await api(`/api/employer/applications/${app.id}/reply`, { method: "POST", auth: true, body: JSON.stringify({ subject: subj.value, message: msgEl.value }) });
+              app.first_response_at ||= new Date().toISOString();
+              app.last_reply_at = new Date().toISOString();
+              card.querySelector(".reply-clock")?.remove();
+              box.open = false; msgEl.value = "";
+              say(`Reply sent to ${app.name}.`);
+            } catch (err) { say(err.message); }
+            b.disabled = false;
+          });
+        });
+        document.getElementById("ap-notify")?.addEventListener("change", (e) => { state.appNotify = e.target.checked; });
         body.querySelectorAll("[data-rate]").forEach((b) => b.addEventListener("click", async () => {
           const card = b.closest("[data-app-card]");
           const app = d.applications.find((x) => String(x.id) === card.dataset.appCard);
@@ -2302,9 +2373,26 @@
         ${acts.length ? `<div class="cta-row">${acts.join("")}</div>` : ""}<div class="msg" id="billing-msg" hidden></div></section>`;
     }
 
+    // ----- Plan & billing -----
+    function tabBilling(body) {
+      body.innerHTML = `${billingPanel()}
+        <p class="source-note">To switch between monthly and yearly, or between card and invoice, use the Hiring plan box on
+          <button class="linkish" type="button" data-goto-postings>Postings</button>. Questions about a bill: administrator@bankjobz.com.</p>`;
+      body.querySelector("[data-goto-postings]").addEventListener("click", () => goTab("postings"));
+      body.querySelector("[data-portal]")?.addEventListener("click", () => document.getElementById("billing")?.click());
+      body.querySelectorAll("#billing-panel [data-plan]").forEach((b) => b.addEventListener("click", async () => {
+        if (b.dataset.plan === "cancel" && !confirmInline(b, d.plan.trialing ? `End your free trial? Your postings stay up until ${fmtDate(d.plan.trial_end)}, then come down. No charge.` : `Cancel your plan? It runs until ${fmtDate(d.plan.paid_through)}, then all your postings come down.`)) return;
+        b.disabled = true;
+        try {
+          await api(`/api/employer/plan/${b.dataset.plan}`, { method: "POST", auth: true });
+          await viewDashboard("billing");
+          flash(b.dataset.plan === "cancel" ? "Plan cancelled. You won't be billed again." : "Your plan will keep renewing.");
+        } catch (err) { b.disabled = false; showMsg(document.getElementById("billing-msg"), err.message, true); }
+      }));
+    }
+
     async function tabAccount(body) {
       body.innerHTML = `
-        ${billingPanel()}
         <div class="acct-grid">
           <form class="panel form" id="account-form" novalidate>
             <h2 class="dash-title">Your details</h2>
@@ -2337,16 +2425,6 @@
           showMsg(msg, "Details saved.", false);
         } catch (err) { showMsg(msg, err.message, true); }
       });
-      body.querySelector("[data-portal]")?.addEventListener("click", () => document.getElementById("billing")?.click());
-      body.querySelectorAll("#billing-panel [data-plan]").forEach((b) => b.addEventListener("click", async () => {
-        if (b.dataset.plan === "cancel" && !confirmInline(b, d.plan.trialing ? `End your free trial? Your postings stay up until ${fmtDate(d.plan.trial_end)}, then come down. No charge.` : `Cancel your plan? It runs until ${fmtDate(d.plan.paid_through)}, then all your postings come down.`)) return;
-        b.disabled = true;
-        try {
-          await api(`/api/employer/plan/${b.dataset.plan}`, { method: "POST", auth: true });
-          await viewDashboard("account");
-          flash(b.dataset.plan === "cancel" ? "Plan cancelled. You won't be billed again." : "Your plan will keep renewing.");
-        } catch (err) { b.disabled = false; showMsg(document.getElementById("billing-msg"), err.message, true); }
-      }));
       await drawSecurity();
     }
 
@@ -2397,6 +2475,8 @@
           <h3>Notifications</h3>
           <label class="check-line"><input type="checkbox" id="sec-notify"${s.notify_each_applicant ? " checked" : ""}> Email me each time someone applies</label>
           <p class="source-note">Off means applicants still arrive in your dashboard — you just won't get an email for each one.</p>
+          <label class="check-line"><input type="checkbox" id="sec-agent"${s.agent_reminders === false ? "" : " checked"}> Hiring Agent reminders and weekly report</label>
+          <p class="source-note">A nudge when applicants have waited 3 and 8 days, a check-in on quiet postings, and a Monday summary of views and applicants.</p>
         </div>
         <div class="msg" id="sec-msg" hidden></div>`;
       const msg = () => document.getElementById("sec-msg");
@@ -2508,6 +2588,12 @@
         try {
           await api("/api/employer/security/notifications", { method: "POST", auth: true, body: JSON.stringify({ notify_each_applicant: e.target.checked }) });
           showMsg(msg(), e.target.checked ? "You'll get an email for each applicant." : "Applicant emails off. They'll still appear in your dashboard.", false);
+        } catch (err) { e.target.checked = !e.target.checked; showMsg(msg(), err.message, true); }
+      });
+      document.getElementById("sec-agent").addEventListener("change", async (e) => {
+        try {
+          await api("/api/employer/security/notifications", { method: "POST", auth: true, body: JSON.stringify({ agent_reminders: e.target.checked }) });
+          showMsg(msg(), e.target.checked ? "Hiring Agent reminders on." : "Hiring Agent reminders off. Candidates still get their own updates.", false);
         } catch (err) { e.target.checked = !e.target.checked; showMsg(msg(), err.message, true); }
       });
     }

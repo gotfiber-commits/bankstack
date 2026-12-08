@@ -49,6 +49,7 @@ export const LIMITS = {
   apply: (req, email) => mailRules("ap", req, email, { pair: 25, mail: 40, net: 120 }),
   quickApply: (candidateId) => [[`qa:c:${candidateId}`, 40, 60]],
   invite: (employerId) => [[`iv:e:${employerId}`, 100, 1440]],
+  reply: (employerId) => [[`rp:e:${employerId}`, 300, 1440]],
 };
 
 export const TOO_MANY = "Too many requests in a short time. Please wait a few minutes and try again.";

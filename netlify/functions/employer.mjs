@@ -15,7 +15,7 @@
 // POST /api/employer/billing                  → Stripe billing portal (cards, invoices)
 import {
   db, stripe, json, fail, siteUrl, employerFromRequest, syncJobFromSubscription,
-  validateJob, APPLICATION_STATUSES, clean, normalizeName, INSTITUTION_TYPES, API_HEADERS,
+  validateJob, APPLICATION_STATUSES, clean, normalizeName, INSTITUTION_TYPES, API_HEADERS, BRAND,
 } from "../lib/shared.mjs";
 import { CORE_SYSTEMS, LICENSES } from "../lib/banking.mjs";
 import { loadFile } from "../lib/files.mjs";
@@ -28,6 +28,7 @@ import {
 import QRCode from "qrcode";
 import { planSummary, publishPostings, closePostings, setPlanCancel, setPlanBilling, BillingError } from "../lib/billing.mjs";
 import { startPlanForPosting } from "../lib/claims.mjs";
+import { stageEmail, draftReply } from "../lib/agent.mjs";
 
 async function notifySecurity(to, what) {
   await sendEmail({
@@ -71,7 +72,7 @@ export default async (req) => {
     const applications = await sql`
       SELECT a.id, a.job_id, j.title AS job_title, a.name, a.email, a.phone, a.linkedin_url, a.resume_url,
              a.resume_name, a.resume_size, (a.resume_key IS NOT NULL) AS has_resume, a.cover_note, a.status,
-             a.notes, a.rating, a.created_at,
+             a.notes, a.rating, a.created_at, a.first_response_at, a.last_reply_at,
              c.nmls_id, COALESCE(c.nmls_status, 'none') AS nmls_status, c.nmls_checked_at
       FROM applications a JOIN jobs j ON j.id = a.job_id LEFT JOIN candidates c ON c.id = a.candidate_id
       WHERE j.employer_id = ${employer.id}
@@ -152,6 +153,7 @@ export default async (req) => {
       password_changed_at: employer.password_changed_at,
       trusted_devices: devices,
       notify_each_applicant: employer.notify_each_applicant,
+      agent_reminders: employer.agent_reminders !== false,
       sessions: sessions.map((s) => ({ ...s, current: String(s.id) === String(employer.session_id) })),
     });
   }
@@ -240,7 +242,8 @@ export default async (req) => {
     }
 
     if (action === "notifications") {
-      await sql`UPDATE employers SET notify_each_applicant = ${b.notify_each_applicant !== false} WHERE id = ${employer.id}`;
+      if ("notify_each_applicant" in b) await sql`UPDATE employers SET notify_each_applicant = ${b.notify_each_applicant !== false} WHERE id = ${employer.id}`;
+      if ("agent_reminders" in b) await sql`UPDATE employers SET agent_reminders = ${b.agent_reminders !== false} WHERE id = ${employer.id}`;
       return json({ ok: true });
     }
     return fail("Not found", 404);
@@ -393,19 +396,53 @@ export default async (req) => {
   }
 
   // Applications
-  const appMatch = path.match(/^\/api\/employer\/applications\/(\d+)\/(status|resume|notes)$/);
+  const appMatch = path.match(/^\/api\/employer\/applications\/(\d+)\/(status|resume|notes|draft|reply)$/);
   if (appMatch) {
     const [app] = await sql`
-      SELECT a.* FROM applications a JOIN jobs j ON j.id = a.job_id
+      SELECT a.*, j.title AS job_title, j.company AS job_company FROM applications a JOIN jobs j ON j.id = a.job_id
       WHERE a.id = ${appMatch[1]} AND j.employer_id = ${employer.id}`;
     if (!app) return fail("Application not found", 404);
+    const job = { title: app.job_title, company: app.job_company };
 
+    // Moving an applicant along counts as a reply, and (unless the employer unticks it) the
+    // Hiring Agent tells the candidate: under review, invited to interview, or not selected.
     if (appMatch[2] === "status" && req.method === "POST") {
       let b;
       try { b = await req.json(); } catch { return fail("Send JSON."); }
       if (!APPLICATION_STATUSES.includes(b.status)) return fail("Pick a valid stage.");
-      await sql`UPDATE applications SET status = ${b.status} WHERE id = ${app.id}`;
-      return json({ ok: true, status: b.status });
+      if (b.status === app.status) return json({ ok: true, status: b.status, notified: false });
+      await sql`UPDATE applications SET status = ${b.status}, status_changed_at = now(),
+                  first_response_at = CASE WHEN ${b.status} <> 'new' THEN COALESCE(first_response_at, now()) ELSE first_response_at END
+                WHERE id = ${app.id}`;
+      const mail = b.notify === false ? null : stageEmail({ stage: b.status, name: app.name, title: job.title, company: job.company });
+      if (mail) await sendEmail({ to: app.email, replyTo: employer.email, ...mail });
+      return json({ ok: true, status: b.status, notified: !!mail });
+    }
+
+    // A reply drafted for the employer to edit: AI when available, a template otherwise.
+    if (appMatch[2] === "draft" && req.method === "POST") {
+      let b = {};
+      try { b = await req.json(); } catch { /* no body */ }
+      const from = [employer.contact_name, employer.contact_title, employer.company].filter(Boolean).join(", ") || employer.company;
+      const draft = await draftReply({ app, job, from, stage: APPLICATION_STATUSES.includes(b.stage) ? b.stage : app.status, employerId: employer.id });
+      return json(draft);
+    }
+
+    // Send a reply to the candidate. It comes from BankJobz with the employer as reply-to, so the
+    // conversation continues in the employer's own inbox.
+    if (appMatch[2] === "reply" && req.method === "POST") {
+      let b;
+      try { b = await req.json(); } catch { return fail("Send JSON."); }
+      const subject = clean(b.subject, 150), message = String(b.message || "").replace(/\r\n/g, "\n").trim().slice(0, 5000);
+      if (!subject || message.length < 10) return fail("Write a subject and a message first.");
+      if (!(await withinLimits(sql, LIMITS.reply(employer.id)))) return fail(TOO_MANY, 429);
+      await sendEmail({
+        to: app.email, replyTo: employer.email, subject, text: message,
+        html: layout({ heading: subject, paragraphs: message.split(/\n{2,}/).map((p) => esc(p).replace(/\n/g, "<br>")),
+          footer: `Sent by ${esc(BRAND)} on behalf of ${esc(job.company)}. Reply to this email to answer the hiring team directly.` }),
+      });
+      await sql`UPDATE applications SET first_response_at = COALESCE(first_response_at, now()), last_reply_at = now() WHERE id = ${app.id}`;
+      return json({ ok: true });
     }
     // Private to the employer: never shown to the candidate.
     if (appMatch[2] === "notes" && req.method === "POST") {

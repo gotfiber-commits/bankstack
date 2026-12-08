@@ -227,7 +227,8 @@ export default async (req) => {
           heading: `New applicant for ${job.title}`,
           paragraphs: [
             `<b>${esc(who)}</b> (${esc(me.email)}) applied with their saved profile and résumé.`,
-            "Reply to this email to reach the candidate directly.",
+            "Reply to this email to reach the candidate directly, or open your dashboard: it drafts a reply for you in one click.",
+            "BankJobz promises candidates a reply within 10 days. Moving them to a new stage counts, and lets them know automatically.",
           ],
           button: { label: "Review in your dashboard", url: `${base}/#dashboard` },
         }),
@@ -235,12 +236,12 @@ export default async (req) => {
       sendEmail({
         to: me.email,
         subject: `Your application to ${job.company}`,
-        text: `Thanks, ${who}. Your application for ${job.title} at ${job.company} was sent with your résumé. The hiring team will contact you directly.`,
+        text: `Thanks, ${who}. Your application for ${job.title} at ${job.company} was sent with your résumé. BankJobz asks every employer to reply within 10 days, and we'll email you as your application moves along.`,
         html: layout({
           heading: "Application sent",
           paragraphs: [
             `Thanks, ${esc(who)}. Your application for <b>${esc(job.title)}</b> at ${esc(job.company)} was sent with your résumé.`,
-            "The hiring team will contact you directly if they'd like to talk.",
+            "BankJobz asks every employer to reply within 10 days, and we'll email you as your application moves along.",
           ],
         }),
       }),

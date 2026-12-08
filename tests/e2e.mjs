@@ -1968,6 +1968,160 @@ try {
   await sql`DELETE FROM jobs WHERE id IN (${liveRm}, ${closedRm})`;
 
   // ================================================================
+  section("Hiring Agent: replies, reminders and follow-ups for both sides");
+  const { runAgent, stageEmail } = await import("../netlify/lib/agent.mjs");
+  const [ag] = await sql`SELECT id, email FROM employers WHERE email = 'hr@shoalsbank.test'`;
+  await sql`UPDATE employers SET agent_reminders = true WHERE id = ${ag.id}`;
+  const agJob = async (title, extra = {}) => (await sql`
+    INSERT INTO jobs (employer_id, title, company, location, category, summary, status, posted_at, expires_at)
+    VALUES (${ag.id}, ${title}, 'Shoals Community Bank', 'Florence, AL', 'branch-retail', 'Agent test posting.',
+            ${extra.status || "open"}, now() - make_interval(days => ${extra.age ?? 1}), now() + interval '30 days') RETURNING id`)[0].id;
+  const agApp = async (jobId, name, email, days) => (await sql`
+    INSERT INTO applications (job_id, name, email, created_at) VALUES (${jobId}, ${name}, ${email}, now() - make_interval(days => ${days})) RETURNING id`)[0].id;
+  // Start from a clean slate: earlier sections left applications and postings behind.
+  await sql`UPDATE applications SET first_response_at = now(), closed_notice_at = now(), candidate_nudged_at = now()`;
+  await sql`UPDATE jobs SET checkin_sent_at = now()`;
+  const agTeller = await agJob("Agent Teller");
+  const appFresh = await agApp(agTeller, "Ana Fresh", "ana.fresh@example.test", 1);
+  const appWait = await agApp(agTeller, "Ben Waiting", "ben.wait@example.test", 4);
+  const appLong = await agApp(agTeller, "Cal Longwait", "cal.long@example.test", 11);
+  outbox().length = 0;
+  let run = await runAgent({ weekly: false });
+  const hrMail = outbox().filter((m) => m.to === ag.email);
+  check("HR: one reminder email lists every applicant waiting 3+ days", run.hr_reminders + run.final_reminders === 1 && hrMail.length === 1
+    && /Ben Waiting/.test(hrMail[0].html) && /Cal Longwait/.test(hrMail[0].html) && !/Ana Fresh/.test(hrMail[0].html), run);
+  check("…and it points them to the dashboard's Draft reply", /Draft reply/.test(hrMail[0]?.text || "") && /#dashboard/.test(hrMail[0]?.text || ""));
+  const nudge = lastEmailTo("cal.long@example.test");
+  check("candidate: after 10 days with no reply they hear we've reminded the employer", run.candidate_nudges === 1
+    && /Still waiting on Shoals Community Bank/.test(nudge?.subject || "") && !lastEmailTo("ben.wait@example.test"), run);
+  outbox().length = 0;
+  run = await runAgent({ weekly: false });
+  check("a second run the same day sends nothing again", outbox().length === 0
+    && Object.values(run).every((v) => v === 0), run);
+  await sql`UPDATE applications SET created_at = now() - interval '9 days' WHERE id = ${appWait}`;
+  outbox().length = 0;
+  run = await runAgent({ weekly: false });
+  check("HR: a final reminder goes at 8 days, and only one", run.final_reminders === 1 && run.hr_reminders === 0
+    && /^Final reminder/.test(lastEmailTo(ag.email)?.subject || ""), run);
+  outbox().length = 0;
+  run = await runAgent({ weekly: false });
+  check("…after which reminders stop", run.final_reminders === 0 && run.hr_reminders === 0, run);
+
+  // Stage changes count as a reply and tell the candidate.
+  outbox().length = 0;
+  r = await call("POST", `/api/employer/applications/${appFresh}/status`, { token: keyA, body: { status: "reviewing" } });
+  let stageMail = lastEmailTo("ana.fresh@example.test");
+  check("moving a candidate to Reviewing emails them, with the employer as reply-to", r.status === 200 && r.data.notified === true
+    && /is reviewing your application/.test(stageMail?.subject || "") && stageMail?.replyTo === ag.email, r.data);
+  let [fa] = await sql`SELECT first_response_at, status_changed_at FROM applications WHERE id = ${appFresh}`;
+  check("…and counts as the first response", fa.first_response_at !== null && fa.status_changed_at !== null);
+  outbox().length = 0;
+  r = await call("POST", `/api/employer/applications/${appFresh}/status`, { token: keyA, body: { status: "interview", notify: false } });
+  check("with the box unticked, the stage changes but no email goes", r.status === 200 && r.data.notified === false && outbox().length === 0, r.data);
+  r = await call("POST", `/api/employer/applications/${appFresh}/status`, { token: keyA, body: { status: "offer" } });
+  check("offers stay with the employer: no automatic email", r.data.notified === false && outbox().length === 0, r.data);
+  check("stage emails exist for Reviewing, Interview and Not selected only",
+    ["reviewing", "interview", "rejected"].every((st) => stageEmail({ stage: st, name: "A", title: "T", company: "C" }))
+    && ["new", "offer", "hired"].every((st) => stageEmail({ stage: st, name: "A", title: "T", company: "C" }) === null));
+  const xss = stageEmail({ stage: "interview", name: "<b>x</b>", title: "<script>t</script>", company: "C&D" });
+  check("stage emails escape names and titles in the HTML", !/<script>t/.test(xss.html) && /&lt;script&gt;/.test(xss.html));
+
+  // Drafts: AI when it's on, a template when it's off.
+  const aiCalls = fakeAi.requests.length;
+  r = await call("POST", `/api/employer/applications/${appWait}/draft`, { token: keyA, body: { stage: "new" } });
+  check("Draft reply: the AI writes a personal reply", r.status === 200 && r.data.ai === true && /^Hi Ana/.test(r.data.message)
+    && /Agent Teller at Shoals Community Bank/.test(r.data.subject) && fakeAi.requests.length === aiCalls + 1, r.data);
+  check("…told not to invent dates, pay or promises", /Never invent dates, pay/.test(fakeAi.requests.at(-1)?.body.system || ""));
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
+  r = await call("POST", `/api/employer/applications/${appWait}/draft`, { token: keyA, body: { stage: "rejected" } });
+  process.env.ANTHROPIC_API_KEY = savedKey;
+  check("…and without AI, a ready template for the stage", r.status === 200 && r.data.ai === false && /^Hi Ben,/.test(r.data.message)
+    && /move forward with other candidates/.test(r.data.message) && /^Your application to Shoals/.test(r.data.subject), r.data);
+  r = await call("POST", `/api/employer/applications/${appWait}/draft`, { token: keyB, body: {} });
+  check("another employer can't draft for someone else's applicant", r.status === 404, r.status);
+
+  // Sending a reply.
+  outbox().length = 0;
+  r = await call("POST", `/api/employer/applications/${appWait}/reply`, { token: keyA, body: { subject: "Teller role", message: "Hi" } });
+  check("a reply needs a real message", r.status === 400);
+  r = await call("POST", `/api/employer/applications/${appWait}/reply`, { token: keyA,
+    body: { subject: "Your Teller application", message: "Hi Ben,\n\nThanks for applying. Can you talk Tuesday?\n\nPat <script>" } });
+  const reply = lastEmailTo("ben.wait@example.test");
+  check("Send reply emails the candidate, with the employer as reply-to", r.status === 200 && reply?.subject === "Your Teller application"
+    && reply.replyTo === ag.email && /Can you talk Tuesday/.test(reply.text) && /&lt;script&gt;/.test(reply.html) && !/<script>/.test(reply.html), reply);
+  [fa] = await sql`SELECT first_response_at, last_reply_at, status FROM applications WHERE id = ${appWait}`;
+  check("…counts as the reply (stage unchanged)", fa.first_response_at && fa.last_reply_at && fa.status === "new", fa);
+  r = await call("GET", "/api/employer", { token: keyA });
+  const dashApp = r.data.applications.find((a) => a.id === appWait);
+  check("the dashboard knows who has been answered", dashApp?.first_response_at && dashApp?.last_reply_at, dashApp);
+  await sql`INSERT INTO rate_limits (key, window_start, hits) VALUES (${`rp:e:${ag.id}`}, now(), 300)
+            ON CONFLICT (key) DO UPDATE SET hits = 300, window_start = now()`;
+  r = await call("POST", `/api/employer/applications/${appWait}/reply`, { token: keyA, body: { subject: "Again", message: "One more message here." } });
+  check("replies are rate-limited (300 a day per employer)", r.status === 429, r.status);
+  await sql`DELETE FROM rate_limits WHERE key = ${`rp:e:${ag.id}`}`;
+
+  // A posting closes while candidates wait.
+  const agClosed = await agJob("Agent Loan Officer", { status: "closed" });
+  const appClosed = await agApp(agClosed, "Dee Closed", "dee.closed@example.test", 2);
+  const appClosedDone = await agApp(agClosed, "Eve Hired", "eve.hired@example.test", 2);
+  await sql`UPDATE applications SET status = 'hired', first_response_at = now() WHERE id = ${appClosedDone}`;
+  const similar = await agJob("Similar Teller");
+  outbox().length = 0;
+  run = await runAgent({ weekly: false });
+  const closedMail = lastEmailTo("dee.closed@example.test");
+  check("candidate: told when a posting closes while they wait, with similar open jobs", run.closed_notices === 1
+    && /has closed/.test(closedMail?.subject || "") && new RegExp(`/jobs/${similar}`).test(closedMail?.text || ""), run);
+  check("…but not candidates already decided on", !lastEmailTo("eve.hired@example.test"));
+
+  // One-week check-in on quiet postings.
+  const agQuiet = await agJob("Agent Quiet Analyst", { age: 8 });
+  const agBusy = await agJob("Agent Busy Banker", { age: 8 });
+  for (const n of [1, 2, 3]) await agApp(agBusy, `Busy ${n}`, `busy${n}@example.test`, 1);
+  await sql`UPDATE applications SET first_response_at = now() WHERE job_id = ${agBusy}`;
+  outbox().length = 0;
+  run = await runAgent({ weekly: false });
+  const checkin = outbox().find((m) => /Agent Quiet Analyst posting: a week in/.test(m.subject));
+  check("HR: a week-in check-in for a quiet posting, with specific fixes", run.checkins === 1 && /Add a pay range/.test(checkin?.text || "")
+    && !outbox().some((m) => /Agent Busy Banker/.test(m.subject)), run);
+  check("…sent once per posting", (await sql`SELECT COUNT(*)::int n FROM jobs WHERE id IN (${agQuiet}, ${agBusy}) AND checkin_sent_at IS NOT NULL`)[0].n === 2);
+
+  // Weekly interest report.
+  await sql`INSERT INTO page_hits (path, job_id, visitor) VALUES ('/jobs/x', ${agTeller}, 'v1'), ('/jobs/x', ${agTeller}, 'v2')`;
+  outbox().length = 0;
+  run = await runAgent({ weekly: true });
+  const weekly = outbox().find((m) => m.to === ag.email && /^Your week on BankJobz/.test(m.subject));
+  check("HR: Monday report of views, new applicants and replies owed", run.weekly_reports >= 1 && /Agent Teller: 2 views/.test(weekly?.text || "")
+    && /awaiting reply/.test(weekly?.text || ""), weekly?.text);
+
+  // Reminders can be turned off.
+  r = await call("POST", "/api/employer/security/notifications", { token: keyA, body: { agent_reminders: false } });
+  const sec = await call("GET", "/api/employer/security", { token: keyA });
+  check("an employer can turn Hiring Agent reminders off", r.status === 200 && sec.data.agent_reminders === false, sec.data);
+  await agApp(agTeller, "Fay Quiet", "fay.quiet@example.test", 5);
+  outbox().length = 0;
+  run = await runAgent({ weekly: true });
+  check("…and then gets no reminders or reports", !outbox().some((m) => m.to === ag.email), outbox().map((m) => m.subject));
+  await call("POST", "/api/employer/security/notifications", { token: keyA, body: { agent_reminders: true } });
+
+  // Promise badges on public listings.
+  const [src] = await sql`SELECT id FROM jobs WHERE employer_id IS NULL AND status = 'open' AND expires_at > now() LIMIT 1`;
+  await sql`UPDATE jobs SET last_checked_at = now() WHERE id = ${src.id}`;
+  for (const n of [1, 2, 3, 4]) {
+    const id = await agApp(agTeller, `Fast ${n}`, `fast${n}@example.test`, 20);
+    await sql`UPDATE applications SET first_response_at = created_at + interval '2 days' WHERE id = ${id}`;
+  }
+  r = await call("GET", "/api/jobs");
+  const list = r.data.jobs || r.data;
+  check("\"Checked open\": a sourced listing checked in the last 36 hours", list.find((j) => j.id === src.id || j.id === String(src.id))?.checked_recently === true);
+  check("\"Replies fast\": an employer answering 80%+ within 10 days", list.find((j) => String(j.id) === String(agTeller))?.replies_fast === true,
+    list.find((j) => String(j.id) === String(agTeller)));
+  await sql`UPDATE applications SET first_response_at = NULL WHERE job_id = ${agTeller} AND created_at < now() - interval '10 days'`;
+  r = await call("GET", "/api/jobs");
+  check("…and loses it when replies lapse", (r.data.jobs || r.data).find((j) => String(j.id) === String(agTeller))?.replies_fast === false);
+  await sql`DELETE FROM jobs WHERE id IN (${agTeller}, ${agClosed}, ${similar}, ${agQuiet}, ${agBusy})`;
+
+  // ================================================================
   section("Security headers and rate limits");
   const shared = await import("../netlify/lib/shared.mjs");
   const { staticHeaders } = await import("./local-server.mjs");

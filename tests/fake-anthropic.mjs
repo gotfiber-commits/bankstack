@@ -55,7 +55,9 @@ export function startFakeAnthropic(port = 8978) {
         res.writeHead(400, { "content-type": "application/json" });
         return res.end('{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low"}}');
       }
-      const text = sys.includes("COVER NOTE")
+      const text = sys.includes("to a job candidate")
+        ? "Hi Ana,\n\nThank you for applying for the Teller role. Our team is reviewing your application now and will be in touch about next steps soon.\n\nBest regards,\nPat Lee"
+        : sys.includes("COVER NOTE")
         ? "COVER NOTE:\nI've spent ten years in consumer lending at a community bank, working underwriting end to end, and this role matches that experience closely. I'd welcome the chance to bring it to your team.\nTIPS:\n- Lead with your underwriting experience\n- Mention your NMLS registration early\n- Mirror the posting's wording on loan servicing"
         : POSTING;
       if (body.stream) {

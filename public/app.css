@@ -129,6 +129,19 @@ h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 
   padding: 0.12rem 0.45rem; border-radius: 3px; background: var(--accent-soft); color: var(--fg);
 }
 .tag.direct { background: var(--brass-soft); color: var(--brass); font-weight: 600; }
+.tag.promise { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.reply-clock { display: inline-block; margin-left: 0.4rem; padding: 0.05rem 0.45rem; border-radius: 4px; font-size: 0.8rem; font-weight: 600;
+  background: var(--accent-soft); color: var(--accent); }
+.reply-clock.late { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.reply-box .field { margin-top: 0.6rem; }
+.reply-box .field label { display: grid; gap: 0.3rem; font-weight: 600; }
+.reply-box textarea, .reply-box input { width: 100%; }
+.agent-line { margin: -0.4rem 0 0; }
+.promise-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; margin-top: 1rem; }
+.promise-grid > div { border-top: 3px solid var(--accent); padding-top: 0.9rem; }
+.promise-grid h3 { margin: 0 0 0.35rem; font-size: 1.05rem; }
+.promise-grid p { margin: 0; color: var(--muted, inherit); }
+@media (max-width: 760px) { .promise-grid { grid-template-columns: 1fr; } }
 .job-side { text-align: right; display: grid; gap: 0.2rem; justify-items: end; }
 .salary { font: 500 0.9rem var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .salary.none { color: var(--muted); font-size: 0.8rem; }
