@@ -2007,7 +2007,7 @@
         ${planPanel()}
         <div class="table-wrap"><table class="stack-table">
           <thead><tr><th>Job</th><th>Status</th><th class="num">Views</th><th class="num">Applicants</th><th class="num">Apply rate</th><th>Actions</th></tr></thead>
-          <tbody>${d.jobs.length ? d.jobs.map((j) => {
+          <tbody>${d.jobs.some((j) => !j.removed) ? d.jobs.filter((j) => !j.removed).map((j) => {
             const s = jobStatus(j);
             const acts = [];
             if (j.status === "open") acts.push(`<a href="${jobHref(j.id)}">View</a>`);
@@ -2017,6 +2017,8 @@
             if (j.status === "pending") acts.push(`<button class="linkish" data-act="publish" data-id="${j.id}" type="button">Publish</button>`);
             else if (j.status === "open") acts.push(`<button class="linkish danger" data-act="close" data-id="${j.id}" type="button">Close</button>`);
             else if (j.status === "closed" && j.closed_by !== "admin") acts.push(`<button class="linkish" data-act="publish" data-id="${j.id}" type="button">Reopen</button>`);
+            if (j.status === "pending" && !j.applications) acts.push(`<button class="linkish danger" data-act="remove" data-kind="delete" data-id="${j.id}" type="button">Delete</button>`);
+            else if (j.status !== "open") acts.push(`<button class="linkish danger" data-act="remove" data-kind="hide" data-apps="${j.applications}" data-id="${j.id}" type="button">Remove</button>`);
             const rate = j.views ? Math.round((j.applications / j.views) * 1000) / 10 + "%" : "—";
             return `<tr>
               <td data-label="Job"><b>${esc(j.title)}</b><br><span class="source-note">${esc(j.location)} · posted ${esc(fmtDate(j.posted_at))}</span></td>
@@ -2027,9 +2029,22 @@
               <td data-label="Actions" class="acts">${acts.join(" ")}</td></tr>`;
           }).join("") : `<tr><td colspan="6" class="source-note">No postings yet. <a href="#post">Post your first job</a>.</td></tr>`}</tbody>
         </table></div>
-        <p class="source-note">${esc(planSentence())} <b>Close</b> takes a posting down right away; your next bill adjusts automatically and this month isn't refunded, so reopening or posting a replacement this month costs nothing more. <b>Duplicate</b> starts a new posting pre-filled from an old one.</p>`;
+        <p class="source-note">${esc(planSentence())} <b>Close</b> takes a posting down right away; your next bill adjusts automatically and this month isn't refunded, so reopening or posting a replacement this month costs nothing more. <b>Duplicate</b> starts a new posting pre-filled from an old one. <b>Delete</b> gets rid of a draft; <b>Remove</b> takes a closed posting off this list and keeps its applicants.</p>`;
       body.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", async () => {
         if (b.dataset.act === "close" && !confirmInline(b, "Close this posting? It comes off the site now. Your next bill drops to match; this month isn't refunded.")) return;
+        if (b.dataset.act === "remove") {
+          const apps = Number(b.dataset.apps || 0);
+          if (!confirmInline(b, b.dataset.kind === "delete" ? "Delete this draft for good? This can't be undone."
+            : `Remove this posting from your list?${apps ? ` Its ${apps} applicant${apps === 1 ? "" : "s"} stay in the Applicants tab.` : ""} This can't be undone.`)) return;
+          b.disabled = true;
+          try {
+            const r = await api(`/api/employer/jobs/${b.dataset.id}/remove`, { method: "POST", auth: true });
+            state.pendingFlash = [r.deleted ? "Draft deleted." : "Posting removed from your list."];
+            await viewDashboard("postings");
+            if (state.pendingFlash) { const [t] = state.pendingFlash; state.pendingFlash = null; flash(t); }
+          } catch (err) { b.disabled = false; say(err.message); }
+          return;
+        }
         const confirm = b.dataset.upgradeArmed === "1";
         b.disabled = true;
         try {
@@ -2264,8 +2279,32 @@
     }
 
     // ----- Account & security -----
+    // Plan & billing, on the Account tab: where people look to cancel. Shown in every state.
+    function billingPanel() {
+      const p = d.plan || {};
+      const portal = d.account?.has_billing
+        ? `<button class="btn secondary" type="button" data-portal>Cards &amp; invoices</button>` : "";
+      let text, acts = [];
+      if (!p.live) {
+        text = `<p>No active plan, so there's nothing to cancel and you aren't being billed.${d.account?.has_billing ? " Past invoices and saved cards are under Cards &amp; invoices." : ""}</p>`;
+      } else if (p.cancel_at_period_end) {
+        text = `<p><b>Your plan is cancelled.</b> It runs until ${esc(fmtDate(p.paid_through))}, then your postings come down. You won't be billed again.</p>`;
+        acts.push(`<button class="btn secondary" type="button" data-plan="resume">Keep my plan</button>`);
+      } else {
+        const how = `${p.interval === "year" ? "Yearly" : "Monthly"} plan, ${p.collection === "invoice" ? "paid by invoice" : "paid by card"}`;
+        text = p.trialing
+          ? `<p>${how}. <b>Free trial until ${esc(fmtDate(p.trial_end))}.</b> Ending the trial costs nothing; your postings stay up until its last day.</p>`
+          : `<p>${how}. Next ${p.collection === "invoice" ? "invoice" : "bill"}: ${fmtMoney(p.next_bill_cents)} on ${esc(fmtDate(p.paid_through))}. Cancel any time, no fees: the plan runs until then, your postings come down, and you aren't billed again.</p>`;
+        acts.push(`<button class="btn secondary btn-danger" type="button" data-plan="cancel">${p.trialing ? "End free trial" : "Cancel plan"}</button>`);
+      }
+      if (portal) acts.push(portal);
+      return `<section class="panel billing-panel" id="billing-panel"><h2 class="dash-title">Plan &amp; billing</h2>${text}
+        ${acts.length ? `<div class="cta-row">${acts.join("")}</div>` : ""}<div class="msg" id="billing-msg" hidden></div></section>`;
+    }
+
     async function tabAccount(body) {
       body.innerHTML = `
+        ${billingPanel()}
         <div class="acct-grid">
           <form class="panel form" id="account-form" novalidate>
             <h2 class="dash-title">Your details</h2>
@@ -2298,6 +2337,16 @@
           showMsg(msg, "Details saved.", false);
         } catch (err) { showMsg(msg, err.message, true); }
       });
+      body.querySelector("[data-portal]")?.addEventListener("click", () => document.getElementById("billing")?.click());
+      body.querySelectorAll("#billing-panel [data-plan]").forEach((b) => b.addEventListener("click", async () => {
+        if (b.dataset.plan === "cancel" && !confirmInline(b, d.plan.trialing ? `End your free trial? Your postings stay up until ${fmtDate(d.plan.trial_end)}, then come down. No charge.` : `Cancel your plan? It runs until ${fmtDate(d.plan.paid_through)}, then all your postings come down.`)) return;
+        b.disabled = true;
+        try {
+          await api(`/api/employer/plan/${b.dataset.plan}`, { method: "POST", auth: true });
+          await viewDashboard("account");
+          flash(b.dataset.plan === "cancel" ? "Plan cancelled. You won't be billed again." : "Your plan will keep renewing.");
+        } catch (err) { b.disabled = false; showMsg(document.getElementById("billing-msg"), err.message, true); }
+      }));
       await drawSecurity();
     }
 

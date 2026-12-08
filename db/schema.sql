@@ -412,3 +412,7 @@ CREATE INDEX IF NOT EXISTS rate_limits_window_idx ON rate_limits (window_start);
 -- Job alerts: a confirmed subscriber's new choices wait here until they click the emailed link,
 -- so nobody can change someone else's alerts just by knowing their email.
 ALTER TABLE alert_subscriptions ADD COLUMN IF NOT EXISTS pending_categories TEXT[];
+
+-- Employers can remove postings from their dashboard (Dec 2026). A draft that never went live is deleted
+-- outright. A closed posting is only hidden (removed_at), so its applicants stay in the Applicants tab.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ;

@@ -503,6 +503,8 @@ tr.is-new td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .btn.secondary.btn-danger { color: var(--danger); border-color: var(--danger); }
 .btn.secondary.btn-danger:hover { background: color-mix(in srgb, var(--danger) 8%, transparent); }
 .cancel-hint { margin-top: 0.5rem; }
+.billing-panel { margin-bottom: 1.5rem; }
+.billing-panel p { margin: 0.25rem 0 0.75rem; }
 .acct-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
 /* Fields in a pair line up at the top, so one field's hint text doesn't stretch its neighbour. */
 .row-2 { align-items: start; }

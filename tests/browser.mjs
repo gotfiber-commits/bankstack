@@ -238,6 +238,33 @@ try {
   await emp.click("tr:has-text('Teller 5') [data-act=publish]");
   await emp.waitForSelector("tr:has-text('Teller 5') [data-act=close]");
   check("reopening it this month needs no confirmation (already paid)", (await emp.textContent(".plan-panel .plan-use")).includes("6 of 10"));
+  // Removing postings: Delete for a draft, Remove for a closed one (its applicants stay).
+  const [{ id: empRm }] = await stack.sql`SELECT id FROM employers WHERE email = 'hr@shoalsbank.test'`;
+  await stack.sql`INSERT INTO jobs (employer_id, title, company, location, category, summary, status) VALUES
+    (${empRm}, 'Draft Courier', 'Shoals Community Bank', 'Florence, AL', 'operations', 'Draft.', 'pending'),
+    (${empRm}, 'Old Vault Teller', 'Shoals Community Bank', 'Florence, AL', 'branch-retail', 'Closed.', 'closed')`;
+  await emp.goto(BASE + "/#dashboard");
+  await emp.reload();
+  await emp.waitForSelector("[data-dtab=postings]");
+  await emp.click("[data-dtab=postings]");
+  await emp.waitForSelector("tr:has-text('Draft Courier')");
+  check("a draft offers Delete and a closed posting offers Remove; live ones offer neither",
+    await emp.isVisible("tr:has-text('Draft Courier') [data-act=remove]") && (await emp.textContent("tr:has-text('Draft Courier') [data-act=remove]")) === "Delete"
+    && (await emp.textContent("tr:has-text('Old Vault Teller') [data-act=remove]")) === "Remove"
+    && (await emp.locator("tr:has-text('Teller 5') [data-act=remove]").count()) === 0);
+  const delBtn = emp.locator("tr:has-text('Draft Courier') [data-act=remove]");
+  await delBtn.click();
+  check("Delete asks for a second click", (await delBtn.textContent()) === "Click again to confirm");
+  await delBtn.click();
+  await emp.waitForSelector("tr:has-text('Draft Courier')", { state: "detached" });
+  check("the draft is gone from the list", (await emp.textContent("#flash")).includes("Draft deleted."));
+  const rmBtn = emp.locator("tr:has-text('Old Vault Teller') [data-act=remove]");
+  await rmBtn.click();
+  await rmBtn.click();
+  await emp.waitForSelector("tr:has-text('Old Vault Teller')", { state: "detached" });
+  check("Remove takes a closed posting off the list", (await emp.textContent("#flash")).includes("Posting removed"));
+  await shot(emp, "06e-remove-postings");
+  await stack.sql`DELETE FROM jobs WHERE title = 'Old Vault Teller'`;
   const jobId = (await stack.sql`SELECT id FROM jobs WHERE title = 'Senior Data Architect'`)[0].id;
   await emp.goto(BASE + "/#jobs");
   await emp.waitForSelector("#f-core");
@@ -415,6 +442,18 @@ try {
   await emp.goto(BASE + "/#dashboard");
   await emp.waitForSelector("[data-dtab=account]");
   await emp.click("[data-dtab=account]");
+  await emp.waitForSelector("#sec-totp-on");
+  check("Account tab has a Plan & billing section with a Cancel plan button",
+    (await emp.textContent("#billing-panel")).includes("Plan & billing") && await emp.isVisible("#billing-panel [data-plan=cancel]"));
+  await emp.click("#billing-panel [data-plan=cancel]");
+  check("…which asks for a second click", (await emp.textContent("#billing-panel [data-plan=cancel]")).includes("Click again to confirm"));
+  await emp.click("#billing-panel [data-plan=cancel]");
+  await emp.waitForSelector("#billing-panel [data-plan=resume]");
+  check("…cancels the plan and says it won't bill again", /Your plan is cancelled/.test(await emp.textContent("#billing-panel")));
+  await shot(emp, "06d-account-billing");
+  await emp.click("#billing-panel [data-plan=resume]");
+  await emp.waitForSelector("#billing-panel [data-plan=cancel]");
+  check("…and Keep my plan undoes it", true);
   await emp.waitForSelector("#sec-totp-on");
   check("security shows email codes as the current second step", (await emp.textContent("#security-box")).includes("Email code"));
   await emp.click("#sec-totp-on");

@@ -61,7 +61,7 @@ export default async (req) => {
   if (req.method === "GET" && path === "/api/employer") {
     const jobs = await sql`
       SELECT j.id, j.title, j.location, j.category, j.status, j.posted_at, j.paid_through, j.expires_at,
-             j.cancel_at_period_end, j.views, j.closed_by,
+             j.cancel_at_period_end, j.views, j.closed_by, (j.removed_at IS NOT NULL) AS removed,
              COUNT(a.id)::int AS applications,
              COUNT(a.id) FILTER (WHERE a.status = 'new')::int AS new_applications,
              COUNT(a.id) FILTER (WHERE a.created_at > now() - interval '7 days')::int AS applications_7d
@@ -434,11 +434,25 @@ export default async (req) => {
   }
 
   // Postings
-  const jobMatch = path.match(/^\/api\/employer\/jobs\/(\d+)(?:\/(publish|pay|close|cancel|resume))?$/);
+  const jobMatch = path.match(/^\/api\/employer\/jobs\/(\d+)(?:\/(publish|pay|close|cancel|resume|remove))?$/);
   if (!jobMatch) return fail("Not found", 404);
-  const [job] = await sql`SELECT * FROM jobs WHERE id = ${jobMatch[1]} AND employer_id = ${employer.id}`;
+  const [job] = await sql`SELECT * FROM jobs WHERE id = ${jobMatch[1]} AND employer_id = ${employer.id} AND removed_at IS NULL`;
   if (!job) return fail("Job not found", 404);
   const action = jobMatch[2];
+
+  // Remove a posting from the dashboard. Live ones must be closed first (that's what adjusts the bill).
+  // A draft with no applicants is deleted outright; anything else is hidden, and its applicants are kept.
+  if (action === "remove" && req.method === "POST") {
+    if (job.status === "open") return fail("Close this posting first, then remove it.");
+    if (job.stripe_subscription_id && job.status !== "closed") return fail("This posting is billed on its own. Close it first, then remove it.");
+    const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM applications WHERE job_id = ${job.id}`;
+    if (job.status === "pending" && n === 0 && !job.stripe_subscription_id) {
+      await sql`DELETE FROM jobs WHERE id = ${job.id} AND employer_id = ${employer.id} AND status = 'pending'`;
+      return json({ ok: true, deleted: true });
+    }
+    await sql`UPDATE jobs SET removed_at = now(), updated_at = now() WHERE id = ${job.id}`;
+    return json({ ok: true, removed: true, applicants_kept: n });
+  }
 
   if (!action && req.method === "GET") {
     const { stripe_subscription_id, ...rest } = job;

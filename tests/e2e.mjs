@@ -1938,6 +1938,36 @@ try {
   check("NMLS review needs the admin key", r.status === 401);
 
   // ================================================================
+  section("Hiring managers remove postings");
+  const [shoalsRm] = await sql`SELECT id FROM employers WHERE email = 'hr@shoalsbank.test'`;
+  const mkJob = async (title, status) => (await sql`
+    INSERT INTO jobs (employer_id, title, company, location, category, summary, status)
+    VALUES (${shoalsRm.id}, ${title}, 'Shoals Community Bank', 'Florence, AL', 'branch-retail', 'Test posting.', ${status}) RETURNING id`)[0].id;
+  const draftId = await mkJob("Draft Teller", "pending");
+  const liveRm = await mkJob("Live Teller", "open");
+  const closedRm = await mkJob("Closed Teller", "closed");
+  await sql`INSERT INTO applications (job_id, name, email) VALUES (${closedRm}, 'Ana Applicant', 'ana.rm@example.test')`;
+  r = await call("POST", `/api/employer/jobs/${liveRm}/remove`, { token: keyA });
+  check("a live posting can't be removed until it's closed", r.status === 400 && /Close this posting first/.test(r.data.error), r.data);
+  r = await call("POST", `/api/employer/jobs/${draftId}/remove`, { token: keyA });
+  check("a draft that never went live is deleted outright", r.status === 200 && r.data.deleted === true
+    && (await sql`SELECT COUNT(*)::int n FROM jobs WHERE id = ${draftId}`)[0].n === 0, r.data);
+  r = await call("POST", `/api/employer/jobs/${closedRm}/remove`, { token: keyA });
+  check("a closed posting is hidden, not deleted, and its applicants are kept", r.status === 200 && r.data.removed === true && r.data.applicants_kept === 1
+    && (await sql`SELECT removed_at FROM jobs WHERE id = ${closedRm}`)[0].removed_at !== null
+    && (await sql`SELECT COUNT(*)::int n FROM applications WHERE job_id = ${closedRm}`)[0].n === 1, r.data);
+  r = await call("GET", "/api/employer", { token: keyA });
+  check("…the dashboard marks it removed, and the applicant still shows",
+    r.data.jobs.find((j) => j.id === closedRm)?.removed === true && r.data.applications.some((a) => a.job_id === closedRm), r.data.jobs?.length);
+  r = await call("GET", `/api/employer/jobs/${closedRm}`, { token: keyA });
+  check("…and it can't be opened, edited or reopened any more", r.status === 404);
+  r = await call("POST", `/api/employer/jobs/${closedRm}/publish`, { token: keyA });
+  check("…not even by publishing it again", r.status === 404);
+  r = await call("POST", `/api/employer/jobs/${liveRm}/remove`, { token: keyA2 });
+  check("another employer can't remove someone else's posting", r.status === 404 || r.status === 401, r.status);
+  await sql`DELETE FROM jobs WHERE id IN (${liveRm}, ${closedRm})`;
+
+  // ================================================================
   section("Security headers and rate limits");
   const shared = await import("../netlify/lib/shared.mjs");
   const { staticHeaders } = await import("./local-server.mjs");
