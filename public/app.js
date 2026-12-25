@@ -224,6 +224,19 @@
   // employer that answers its applicants.
   const promiseTags = (j) => (j.checked_recently ? '<span class="tag promise" title="BankJobz re-checked this posting on the employer\'s own site in the last day">✓ Checked open</span>' : "")
     + (j.replies_fast ? '<span class="tag promise" title="This employer answers at least 80% of applicants within 10 days">✓ Replies fast</span>' : "");
+  // Home-page background video. Put the file in public/media/ (an MP4, about 10–20 seconds, under ~8 MB)
+  // and set its path here, e.g. "/media/hero.mp4". A still poster (first frame, JPG) is optional.
+  // Empty means no video: the navy background shows on its own.
+  const HERO_VIDEO = "";
+  const HERO_POSTER = "";
+  function heroVideo() {
+    if (!HERO_VIDEO) return "";
+    // Skip the download for visitors who ask for less motion or less data.
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches || navigator.connection?.saveData;
+    if (calm) return HERO_POSTER ? `<img class="hero-media" src="${HERO_POSTER}" alt="" aria-hidden="true">` : "";
+    return `<video class="hero-media" autoplay muted loop playsinline preload="metadata" aria-hidden="true"${HERO_POSTER ? ` poster="${HERO_POSTER}"` : ""}>
+      <source src="${HERO_VIDEO}" type="video/mp4"></video>`;
+  }
   const firstWord = (s) => String(s || "").trim().split(/\s+/)[0] || "";
   // The BankJobz reply promise, on each applicant still waiting: days waited, and the reply-by date.
   function replyClock(a) {
@@ -686,20 +699,26 @@
     const ready = state.loaded;
     const n = (v) => (ready ? v : "—");
     view.innerHTML = `
-      <section class="home-hero">
+      <section class="home-hero${HERO_VIDEO ? " has-video" : ""}">
+        ${heroVideo()}
         <canvas id="guilloche" aria-hidden="true"></canvas>
         <div class="wrap home-hero-grid">
           <div class="home-hero-copy">
-            <p class="eyebrow">Banks · Credit unions · Every department</p>
-            <h1>The job board for <em>banks and credit unions</em>.</h1>
-            <p class="lede">BankJobz lists jobs at banks and credit unions only, from tellers and loan officers to compliance, operations, technology and leadership. Candidates find roles that value banking experience. Banks reach people who already know the industry.</p>
+            <p class="hero-kicker"><span class="vet-badge">★ Veteran-owned</span><span>Banks · Credit unions · Every department</span></p>
+            <h1>The job board for banks and credit unions.</h1>
+            <p class="lede">Careers at banks and credit unions only, from tellers and loan officers to compliance, operations, technology and leadership.</p>
             <div class="cta-row">
               <a class="btn btn-lg" href="#jobs">View current positions</a>
               <a class="btn btn-lg secondary" href="#post">Post a job · from ${fmtMoney(PLAN.base_cents)}/mo</a>
             </div>
+            <ul class="hero-proof">
+              <li>Banks and credit unions only</li>
+              <li>Pay shown when it's posted</li>
+              <li>Replies within 10 days</li>
+            </ul>
           </div>
           <aside class="statement" aria-label="Latest openings">
-            <div class="statement-head"><span>Latest openings</span><span>${ready ? `${jobs.length} open` : "Loading…"}</span></div>
+            <div class="statement-head"><span><i class="live-dot" aria-hidden="true"></i>Latest openings</span><span>${ready ? `${jobs.length} open` : "Loading…"}</span></div>
             <ul>
               ${ready ? preview.map((j) => `<li><a href="${jobHref(j.id)}">
                 <span class="st-title">${esc(j.title)}</span>
