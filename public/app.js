@@ -1313,14 +1313,45 @@
       ${extra}
     </header>`;
 
+  // The 30-second BankJobz reel, for hiring managers deciding whether to sign up. It loads nothing until played.
+  const postReel = () => `
+    <figure class="post-reel">
+      <div class="reel-frame">
+        <video id="post-reel-video" preload="none" playsinline width="720" height="720" poster="/media/bankjobz-reel-poster.jpg"
+          aria-label="BankJobz in 30 seconds: how banks post jobs and reach people who know banking">
+          <source src="/media/bankjobz-reel.mp4" type="video/mp4"></video>
+        <button class="reel-play" type="button" aria-label="Play the 30-second video"><span aria-hidden="true"></span></button>
+      </div>
+      <figcaption>See BankJobz in 30 seconds <span>· sound on</span></figcaption>
+    </figure>`;
+  function bindReel() {
+    const v = document.getElementById("post-reel-video");
+    const b = document.querySelector(".reel-play");
+    if (!v || !b) return;
+    b.addEventListener("click", () => {
+      v.controls = true;
+      b.hidden = true;
+      v.play().catch(() => { b.hidden = false; });
+    });
+    v.addEventListener("ended", () => { v.controls = false; v.currentTime = 0; v.load(); b.hidden = false; });
+  }
+
   async function viewPost() {
     // Hiring managers need an account first: it's where their postings, applicants and billing live.
     if (!key()) {
-      view.innerHTML = `<div class="wrap post-page">${postIntro(`<ul class="ticks">
-          <li>Your own dashboard: postings, applicants, notes and billing</li>
-          <li>Applicants by email and in one place, with résumés</li>
-          <li>A Hiring Agent that drafts replies, updates candidates and reminds you who's waiting</li>
-          <li>Protected sign-in: password plus a one-time code</li></ul>`)}${authCard("signup")}</div>`;
+      view.innerHTML = `<div class="wrap post-page">${postIntro()}
+        <div class="post-split">
+          <div class="post-pitch">
+            <ul class="ticks">
+              <li>Your own dashboard: postings, applicants, notes and billing</li>
+              <li>Applicants by email and in one place, with résumés</li>
+              <li>A Hiring Agent that drafts replies, updates candidates and reminds you who's waiting</li>
+              <li>Protected sign-in: password plus a one-time code</li></ul>
+            ${postReel()}
+          </div>
+          ${authCard("signup")}
+        </div></div>`;
+      bindReel();
       bindAuth(() => { location.hash = "post"; route(); });
       return;
     }

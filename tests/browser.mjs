@@ -847,6 +847,28 @@ try {
   check("the range switches to 7 days", (await adm.textContent("#admin-traffic .traffic-axis")).length > 0);
   await shot(adm, "23-admin-traffic");
 
+  section("BankJobz reel on the Post a job page");
+  const reelPage = await newPage();
+  await reelPage.goto(BASE + "/#post");
+  await reelPage.waitForSelector(".post-reel");
+  check("signed-out hiring managers see the 30-second reel with its poster and a play button",
+    (await reelPage.getAttribute("#post-reel-video", "poster")) === "/media/bankjobz-reel-poster.jpg"
+    && (await reelPage.getAttribute("#post-reel-video", "preload")) === "none" && await reelPage.isVisible(".reel-play"));
+  check("…and nothing downloads until they press play", (await reelPage.evaluate(() => document.getElementById("post-reel-video").networkState)) !== 2);
+  const vres = await fetch(BASE + "/media/bankjobz-reel.mp4", { headers: { range: "bytes=0-1023" } });
+  const pres = await fetch(BASE + "/media/bankjobz-reel-poster.jpg");
+  check("the video and poster are served", [200, 206].includes(vres.status) && pres.status === 200, [vres.status, pres.status]);
+  check("the sign-up form is still on the page beside it", await reelPage.isVisible("#auth-card, .auth-card"));
+  await reelPage.click(".reel-play");
+  check("Play turns on the video's own controls", await reelPage.evaluate(() => document.getElementById("post-reel-video").controls === true));
+  await shot(reelPage, "03c-post-reel");
+  await reelPage.close();
+  const signedInPost = await pageAs("bankstack.key", await employerToken("reel@shoalsbank.test", "Reel Test Bank"));
+  await signedInPost.goto(BASE + "/#post");
+  await signedInPost.waitForSelector("#post-form");
+  check("employers already writing a posting don't see the reel", (await signedInPost.locator(".post-reel").count()) === 0);
+  await signedInPost.close();
+
   section("Pay-transparency check on the post form");
   const ptKey = await employerToken("pat@paycheck.test", "Paycheck Savings Bank");
   const pt = await pageAs("bankstack.key", ptKey);
