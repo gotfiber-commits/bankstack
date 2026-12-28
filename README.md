@@ -205,3 +205,18 @@ BankJobz's own words (by AI when `ANTHROPIC_API_KEY` is set, `AI_IMPORT_DAILY` c
 To add an institution, copy its board's identifiers from the board's real web address into `job-sources.mjs`.
 The admin console's **Job importer** panel shows each board's status, and **Import now** runs it on demand.
 Setup: run `db/add-job-importer-2026-12.sql` in Neon once.
+
+## Onboarding (offer letters, Checkr background checks, welcome email, new-hire file)
+
+The employer dashboard's **Onboarding** tab lists everyone at the Offer or Hired stage:
+- **Offer letter**: drafted from the saved details, edited, emailed with a private link; the candidate accepts by typing their name (or declines). Accepting moves them to Hired.
+- **First-day details and welcome email**: start date and time, where to report, who to ask for, what to bring, pay. The daily Hiring Agent run sends a reminder the day before they start.
+- **Checklist**: offer accepted, background check cleared, FDIC Section 19 review, NMLS (loan officers), start date, welcome email, Form I-9, compliance training, added to payroll.
+- **New-hire file**: a CSV for importing into ADP, Paylocity, Paycom, UKG and similar systems.
+- **Background and credit checks through Checkr**, as a Checkr Partner: each bank connects or creates its own Checkr account, Checkr credentials and bills the bank, and Checkr's hosted invitation collects consent and SSNs. BankJobz stores only status and result.
+
+Checkr setup (site owner, once):
+1. Ask Checkr for a Partner Application (partners@checkr.com or your Checkr rep). Set its redirect URI to `https://bankjobz.com/api/checkr/callback` and its webhook URL to `https://bankjobz.com/api/checkr/webhook`.
+2. In Netlify, set `CHECKR_CLIENT_ID` and `CHECKR_CLIENT_SECRET`, plus `CHECKR_ENV=staging` while testing with Checkr's staging credentials. Remove `CHECKR_ENV` for production.
+3. Run `db/add-onboarding-2026-12.sql` in Neon.
+Until the Checkr variables are set, the Onboarding tab works without the background-check section.

@@ -9,11 +9,14 @@ export const PORT = Number(process.env.TEST_PORT || 8899);
 export const STRIPE_PORT = Number(process.env.TEST_STRIPE_PORT || 12111);
 export const REGISTRY_PORT = Number(process.env.TEST_REGISTRY_PORT || 8977);
 export const AI_PORT = Number(process.env.TEST_AI_PORT || 8978);
+export const CHECKR_PORT = Number(process.env.TEST_CHECKR_PORT || 8979);
 export const BASE = `http://localhost:${PORT}`;
 
 export async function startStack(dbName = "bankstack_e2e") {
   const adminUrl = process.env.TEST_DATABASE_ADMIN_URL || "postgres://postgres@127.0.0.1:5432/postgres";
   Object.assign(process.env, {
+    CHECKR_CLIENT_ID: "checkr_client_e2e", CHECKR_CLIENT_SECRET: "checkr_secret_e2e_0123456789",
+    CHECKR_API_BASE: `http://localhost:${CHECKR_PORT}`, CHECKR_PARTNERS_BASE: `http://localhost:${CHECKR_PORT}`,
     DATABASE_URL: adminUrl.replace(/\/[^/]*$/, `/${dbName}`), DB_DRIVER: "pg", URL: BASE,
     STRIPE_SECRET_KEY: "sk_test_e2e", STRIPE_WEBHOOK_SECRET: "whsec_e2e_secret",
     STRIPE_API_HOST: "localhost", STRIPE_API_PORT: String(STRIPE_PORT), STRIPE_API_PROTOCOL: "http",
@@ -35,6 +38,8 @@ export async function startStack(dbName = "bankstack_e2e") {
   const { startLocalServer } = await import("./local-server.mjs");
   const { startFakeRegistries } = await import("./fake-registries.mjs");
   const { startFakeAnthropic } = await import("./fake-anthropic.mjs");
+  const { startFakeCheckr } = await import("./fake-checkr.mjs");
+  const fakeCheckr = await startFakeCheckr(CHECKR_PORT);
   const fakeStripe = await startFakeStripe(STRIPE_PORT);
   const registries = await startFakeRegistries(REGISTRY_PORT);
   const fakeAi = await startFakeAnthropic(AI_PORT);
@@ -61,10 +66,19 @@ export async function startStack(dbName = "bankstack_e2e") {
     return s;
   };
 
+  // Signs and posts a Checkr webhook the way Checkr does: hex HMAC-SHA256 of the raw body with the partner secret.
+  const { createHmac } = await import("node:crypto");
+  const checkrWebhook = async (type, object, extra = {}, { sign = true, id } = {}) => {
+    const payload = JSON.stringify({ id: id || `evt_${Date.now()}_${Math.random().toString(16).slice(2)}`, object: "event", type, created_at: new Date().toISOString(), data: { object }, ...extra });
+    const sig = createHmac("sha256", process.env.CHECKR_CLIENT_SECRET).update(payload).digest("hex");
+    const res = await fetch(`${BASE}/api/checkr/webhook`, { method: "POST", headers: { "content-type": "application/json", ...(sign ? { "x-checkr-signature": sig } : { "x-checkr-signature": "0".repeat(64) }) }, body: payload });
+    return { status: res.status, data: await res.json() };
+  };
+
   return {
-    fakeStripe, registries, fakeAi, site, sql: db(), sendWebhook, pay,
+    fakeStripe, registries, fakeAi, fakeCheckr, checkrWebhook, site, sql: db(), sendWebhook, pay,
     lastSession: () => [...fakeStripe.sessions.values()].at(-1),
     outbox: () => (globalThis.__outbox ||= []),
-    async stop() { site.server.close(); fakeStripe.server.close(); registries.server.close(); fakeAi.server.close(); await db().end?.(); },
+    async stop() { site.server.close(); fakeStripe.server.close(); registries.server.close(); fakeAi.server.close(); fakeCheckr.server.close(); await db().end?.(); },
   };
 }

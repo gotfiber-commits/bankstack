@@ -10,7 +10,7 @@ import pg from "pg";
 
 const ADMIN_URL = process.env.TEST_DATABASE_ADMIN_URL || "postgres://postgres@127.0.0.1:5432/postgres";
 const DB_URL = ADMIN_URL.replace(/\/[^/]*$/, "/bankstack_e2e");
-const PORT = 8899, STRIPE_PORT = 12111, REGISTRY_PORT = 8977, AI_PORT = 8978, BASE = `http://localhost:${PORT}`;
+const PORT = 8899, STRIPE_PORT = 12111, REGISTRY_PORT = 8977, AI_PORT = 8978, CHECKR_PORT = 8979, BASE = `http://localhost:${PORT}`;
 
 Object.assign(process.env, {
   DATABASE_URL: DB_URL, DB_DRIVER: "pg", URL: BASE,
@@ -20,6 +20,8 @@ Object.assign(process.env, {
   FDIC_API_BASE: `http://localhost:${REGISTRY_PORT}`, NCUA_API_BASE: `http://localhost:${REGISTRY_PORT}`,
   AUTH_MIN_MS: "150",
   ANTHROPIC_API_KEY: "sk-ant-test-e2e", ANTHROPIC_API_BASE: `http://localhost:${AI_PORT}`,
+  CHECKR_CLIENT_ID: "checkr_client_e2e", CHECKR_CLIENT_SECRET: "checkr_secret_e2e_0123456789",
+  CHECKR_API_BASE: `http://localhost:${CHECKR_PORT}`, CHECKR_PARTNERS_BASE: `http://localhost:${CHECKR_PORT}`,
 });
 delete process.env.RESEND_API_KEY;
 
@@ -63,6 +65,15 @@ const { startFakeAnthropic } = await import("./fake-anthropic.mjs");
 const fakeStripe = await startFakeStripe(STRIPE_PORT);
 const registries = await startFakeRegistries(REGISTRY_PORT);
 const fakeAi = await startFakeAnthropic(AI_PORT);
+const { startFakeCheckr } = await import("./fake-checkr.mjs");
+const fakeCheckr = await startFakeCheckr(CHECKR_PORT);
+const { createHmac } = await import("node:crypto");
+const checkrWebhook = async (type, object, extra = {}, { sign = true, id } = {}) => {
+  const payload = JSON.stringify({ id: id || `evt_${Date.now()}_${Math.random().toString(16).slice(2)}`, object: "event", type, data: { object }, ...extra });
+  const sig = sign ? createHmac("sha256", process.env.CHECKR_CLIENT_SECRET).update(payload).digest("hex") : "0".repeat(64);
+  const res = await fetch(`${BASE}/api/checkr/webhook`, { method: "POST", headers: { "content-type": "application/json", "x-checkr-signature": sig }, body: payload });
+  return { status: res.status, data: await res.json() };
+};
 const { server, routes } = await startLocalServer(PORT);
 const { db } = await import("../netlify/lib/shared.mjs");
 const { runAlertDigest, runLinkCheck, pruneAuth } = await import("../netlify/lib/tasks.mjs");
@@ -2268,6 +2279,252 @@ try {
       && ["bank", "credit-union"].includes(s.type) && all.findIndex((x) => x.company === s.company) === i));
 
   // ================================================================
+  section("Onboarding: offer letters, first-day details, welcome email, checklist, new-hire file");
+  const [obEmp] = await sql`SELECT id, email FROM employers WHERE email = 'hr@shoalsbank.test'`;
+  await sql`UPDATE employers SET contact_name = 'Morgan Hale', contact_title = 'HR Manager' WHERE id = ${obEmp.id}`;
+  const obJob = async (title, extra = {}) => (await sql`
+    INSERT INTO jobs (employer_id, title, company, location, category, summary, status, posted_at, expires_at, licenses)
+    VALUES (${obEmp.id}, ${title}, 'Shoals Community Bank', ${extra.location || "Florence, AL"}, ${extra.category || "branch-retail"}, 'Onboarding test.', 'open',
+            now(), now() + interval '30 days', ${extra.licenses || []}) RETURNING id`)[0].id;
+  const obApp = async (jobId, name, email, status = "offer") => (await sql`
+    INSERT INTO applications (job_id, name, email, phone, status, status_changed_at) VALUES (${jobId}, ${name}, ${email}, '256-555-0100', ${status}, now()) RETURNING id`)[0].id;
+  const tellerJob = await obJob("Onboarding Teller");
+  const mloJob = await obJob("Mortgage Loan Officer", { category: "lending-credit", licenses: ["nmls"] });
+  const hA = await obApp(tellerJob, "Avery Jordan", "avery@example.test");
+  const hB = await obApp(mloJob, "Blake Rivers", "blake@example.test");
+  const hNew = await obApp(tellerJob, "Casey New", "casey.new@example.test", "interview");
+  r = await call("GET", "/api/employer/onboarding", { token: keyA });
+  let obA = r.data.hires?.find((h) => h.id === hA), obB = r.data.hires?.find((h) => h.id === hB);
+  check("Onboarding lists applicants at Offer or Hired, not earlier stages", r.status === 200 && obA && obB && !r.data.hires.some((h) => h.id === hNew), r.data);
+  check("…with Checkr offered but not yet connected", r.data.checkr?.available === true && r.data.checkr.connected === false);
+  check("bank checklist: offer, background, FDIC Section 19, start date, welcome, I-9, training, HR system",
+    ["offer_accepted", "background_clear", "section19", "start_date", "welcome_sent", "i9", "training", "hr_system"].every((k) => obA.items.some((i) => i.key === k))
+    && !obA.items.some((i) => i.key === "nmls") && /dishonesty, breach of trust or money laundering/.test(obA.items.find((i) => i.key === "section19").help));
+  check("loan officers also get an NMLS registration step with a lookup link", obB.items.some((i) => i.key === "nmls" && /nmlsconsumeraccess\.org/.test(i.link)));
+  r = await call("GET", `/api/employer/onboarding`, { token: keyB });
+  check("another employer can't see these hires", r.status === 200 && !r.data.hires.some((h) => h.id === hA));
+  r = await call("PUT", `/api/employer/onboarding/${hA}`, { token: keyB, body: { start_date: "2027-01-11" } });
+  check("…or change them", r.status === 404, r.status);
+
+  // First-day details
+  r = await call("PUT", `/api/employer/onboarding/${hA}`, { token: keyA, body: { start_date: "next monday" } });
+  check("first-day details need a real date", r.status === 400);
+  r = await call("PUT", `/api/employer/onboarding/${hA}`, { token: keyA, body: { pay_rate: "lots" } });
+  check("…and a number for pay", r.status === 400);
+  r = await call("PUT", `/api/employer/onboarding/${hA}`, { token: keyA, body: { start_date: "2027-01-11", start_time: "8:30 a.m.",
+    report_location: "Main branch, 201 Court St, Florence, AL", report_to: "Morgan Hale", what_to_bring: "Two forms of ID for your I-9", department: "Retail", pay_rate: "$19.50" } });
+  obA = r.data.hire;
+  check("saving details ticks \"Start date set\"; hourly pay is recognised", r.status === 200 && obA.start_date === "2027-01-11" && obA.pay_rate === 19.5
+    && obA.pay_basis === "hour" && obA.items.find((i) => i.key === "start_date").done_at, obA);
+  r = await call("POST", `/api/employer/onboarding/${hA}/checklist`, { token: keyA, body: { key: "offer_accepted" } });
+  check("steps that tick themselves can't be ticked by hand", r.status === 400);
+  r = await call("POST", `/api/employer/onboarding/${hA}/checklist`, { token: keyA, body: { key: "i9", done: true } });
+  check("a manual step ticks…", r.data.hire?.items.find((i) => i.key === "i9").done_at);
+  r = await call("POST", `/api/employer/onboarding/${hA}/checklist`, { token: keyA, body: { key: "i9", done: false } });
+  check("…and unticks", r.data.hire?.items.find((i) => i.key === "i9").done_at === null);
+
+  // Offer letter
+  r = await call("POST", `/api/employer/onboarding/${hA}/offer-draft`, { token: keyA, body: {} });
+  const draft = r.data.body;
+  check("the draft letter is filled in: name, role, start date, pay, contingency, signer", /^Dear Avery,/.test(draft) && /Onboarding Teller at Shoals Community Bank/.test(draft)
+    && /Monday, January 11, 2027/.test(draft) && /\$19\.50 per hour/.test(draft) && /contingent on a satisfactory background check/.test(draft) && /Morgan Hale, HR Manager/.test(draft), draft);
+  r = await call("POST", `/api/employer/onboarding/${hB}/offer-draft`, { token: keyA, body: {} });
+  check("without pay saved, the draft leaves a blank to fill…", /\[add the rate\]/.test(r.data.body));
+  r = await call("POST", `/api/employer/onboarding/${hB}/offer`, { token: keyA, body: { body: r.data.body } });
+  check("…and won't send until it's filled", r.status === 400 && /Fill in the pay/.test(r.data.error), r.data);
+  outbox().length = 0;
+  r = await call("POST", `/api/employer/onboarding/${hA}/offer`, { token: keyA, body: { body: draft } });
+  const offerMail = lastEmailTo("avery@example.test");
+  const offerToken = offerMail?.text.match(/#offer\/(of_[A-Za-z0-9_-]+)/)?.[1];
+  check("Send emails the candidate the letter and a private link, with the employer as reply-to", r.status === 200 && r.data.hire.offer.status === "sent"
+    && /Your offer from Shoals Community Bank: Onboarding Teller/.test(offerMail?.subject || "") && offerToken && offerMail.replyTo === obEmp.email, offerMail);
+  r = await call("GET", "/api/offer/of_nottherealtoken0000000000000000000");
+  check("a made-up offer link shows nothing", r.status === 404);
+  r = await call("GET", `/api/offer/${offerToken}`);
+  check("the candidate's link shows the letter and role", r.status === 200 && r.data.status === "sent" && r.data.body === draft && r.data.title === "Onboarding Teller" && !("token" in r.data) && !("emp_email" in r.data), r.data);
+  check("…and the employer sees it was opened", (await call("GET", "/api/employer/onboarding", { token: keyA })).data.hires.find((h) => h.id === hA).offer.viewed_at);
+  r = await call("POST", `/api/offer/${offerToken}`, { body: { decision: "accept", signature: "Someone Else" } });
+  check("signing needs the candidate's own name", r.status === 400, r.data);
+  outbox().length = 0;
+  r = await call("POST", `/api/offer/${offerToken}`, { body: { decision: "accept", signature: "Avery Jordan" } });
+  check("accepting signs the letter", r.status === 200 && r.data.status === "accepted" && r.data.signature_name === "Avery Jordan", r.data);
+  const [acc] = await sql`SELECT a.status, o.signature_ip, o.responded_at FROM applications a JOIN offers o ON o.application_id = a.id WHERE a.id = ${hA} ORDER BY o.id DESC LIMIT 1`;
+  check("…moves them to Hired and records when", acc.status === "hired" && acc.responded_at);
+  check("…emails the employer, and the candidate a signed copy", /Avery Jordan accepted your offer/.test(lastEmailTo(obEmp.email)?.subject || "")
+    && /Signed: Avery Jordan/.test(lastEmailTo("avery@example.test")?.text || ""));
+  obA = (await call("GET", "/api/employer/onboarding", { token: keyA })).data.hires.find((h) => h.id === hA);
+  check("…and ticks \"Offer accepted\"", obA.items.find((i) => i.key === "offer_accepted").done_at && obA.status === "hired");
+  r = await call("POST", `/api/offer/${offerToken}`, { body: { decision: "decline" } });
+  check("an answered offer can't be answered again", r.status === 409);
+  r = await call("POST", `/api/employer/onboarding/${hA}/offer`, { token: keyA, body: { body: draft } });
+  check("no second offer once one is accepted", r.status === 400);
+
+  // Replace, withdraw, decline, expire
+  await call("PUT", `/api/employer/onboarding/${hB}`, { token: keyA, body: { pay_rate: "85000" } });
+  const letterB = (await call("POST", `/api/employer/onboarding/${hB}/offer-draft`, { token: keyA, body: {} })).data.body;
+  check("salaries read as per year", /\$85,000 per year/.test(letterB), letterB);
+  await call("POST", `/api/employer/onboarding/${hB}/offer`, { token: keyA, body: { body: letterB } });
+  const tokB1 = lastEmailTo("blake@example.test").text.match(/#offer\/(of_[A-Za-z0-9_-]+)/)[1];
+  await call("POST", `/api/employer/onboarding/${hB}/offer`, { token: keyA, body: { body: letterB + "\n\nSigning bonus: $2,000." } });
+  const tokB2 = lastEmailTo("blake@example.test").text.match(/#offer\/(of_[A-Za-z0-9_-]+)/)[1];
+  r = await call("POST", `/api/offer/${tokB1}`, { body: { decision: "accept", signature: "Blake Rivers" } });
+  check("a new letter replaces the old one: the old link can't be accepted", r.status === 409 && /replaced or withdrawn/.test(r.data.error), r.data);
+  r = await call("POST", `/api/employer/onboarding/${hB}/offer/withdraw`, { token: keyA });
+  check("an offer can be withdrawn", r.status === 200 && r.data.hire.offer.status === "withdrawn");
+  check("…and its link says so", (await call("GET", `/api/offer/${tokB2}`)).data.status === "withdrawn");
+  await call("POST", `/api/employer/onboarding/${hB}/offer`, { token: keyA, body: { body: letterB } });
+  const tokB3 = lastEmailTo("blake@example.test").text.match(/#offer\/(of_[A-Za-z0-9_-]+)/)[1];
+  await sql`UPDATE offers SET expires_at = now() - interval '1 minute' WHERE token = ${tokB3}`;
+  r = await call("GET", `/api/offer/${tokB3}`);
+  const r2 = await call("POST", `/api/offer/${tokB3}`, { body: { decision: "accept", signature: "Blake Rivers" } });
+  check("an expired offer shows as expired and can't be accepted", r.data.status === "expired" && r2.status === 409 && /expired/.test(r2.data.error));
+  await call("POST", `/api/employer/onboarding/${hB}/offer`, { token: keyA, body: { body: letterB } });
+  const tokB4 = lastEmailTo("blake@example.test").text.match(/#offer\/(of_[A-Za-z0-9_-]+)/)[1];
+  outbox().length = 0;
+  r = await call("POST", `/api/offer/${tokB4}`, { body: { decision: "decline", reason: "Took another role closer to home." } });
+  check("declining tells the employer, with the candidate's note", r.data.status === "declined" && /Blake Rivers declined/.test(lastEmailTo(obEmp.email)?.subject || "")
+    && /closer to home/.test(lastEmailTo(obEmp.email)?.text || ""));
+  check("…and leaves them at the Offer stage", (await sql`SELECT status FROM applications WHERE id = ${hB}`)[0].status === "offer");
+
+  // Welcome email and the day-before reminder
+  r = await call("POST", `/api/employer/onboarding/${hB}/welcome`, { token: keyA });
+  check("the welcome email needs a start date", r.status === 400);
+  outbox().length = 0;
+  r = await call("POST", `/api/employer/onboarding/${hA}/welcome`, { token: keyA });
+  const welcome = lastEmailTo("avery@example.test");
+  check("the welcome email has the day, time, place, contact and what to bring", r.status === 200 && /Welcome to Shoals Community Bank/.test(welcome?.subject || "")
+    && /Monday, January 11, 2027 at 8:30 a\.m\./.test(welcome.text) && /201 Court St/.test(welcome.text) && /Ask for: Morgan Hale/.test(welcome.text)
+    && /Two forms of ID/.test(welcome.text) && welcome.replyTo === obEmp.email, welcome?.text);
+  check("…and ticks \"Welcome email sent\"", r.data.hire.items.find((i) => i.key === "welcome_sent").done_at && r.data.hire.welcome_sent_at);
+  const { runAgent: runAgentOb } = await import("../netlify/lib/agent.mjs");
+  const tomorrow = (await sql`SELECT ((now() AT TIME ZONE 'America/Chicago')::date + 1)::text AS d`)[0].d;
+  await sql`UPDATE onboarding SET start_date = ${tomorrow} WHERE application_id = ${hA}`;
+  outbox().length = 0;
+  let ag1 = await runAgentOb({ weekly: false });
+  check("the day before they start, the new hire gets a reminder", ag1.start_reminders === 1 && /^Tomorrow: your first day at Shoals Community Bank/.test(lastEmailTo("avery@example.test")?.subject || ""), ag1);
+  outbox().length = 0;
+  ag1 = await runAgentOb({ weekly: false });
+  check("…just once", ag1.start_reminders === 0 && !lastEmailTo("avery@example.test"));
+  await call("PUT", `/api/employer/onboarding/${hA}`, { token: keyA, body: { ...obA, start_date: "2027-02-01", pay_rate: 19.5, pay_basis: "hour" } });
+  check("moving the start date re-arms the reminder", (await sql`SELECT reminder_sent_at FROM onboarding WHERE application_id = ${hA}`)[0].reminder_sent_at === null);
+
+  // New-hire file
+  await sql`UPDATE applications SET name = '=HYPERLINK("http://x") Jordan' WHERE id = ${hB}`;
+  let res = await fetch(`${BASE}/api/employer/onboarding.csv`, { headers: { authorization: `Bearer ${keyA}` } });
+  const hireCsv = await res.text();
+  const csvRows = hireCsv.trim().split("\r\n");
+  check("the new-hire file has payroll-style columns", res.status === 200 && /text\/csv/.test(res.headers.get("content-type"))
+    && /attachment; filename="bankjobz-new-hires-/.test(res.headers.get("content-disposition"))
+    && csvRows[0] === "First Name,Last Name,Email,Phone,Job Title,Department,Work Location,Start Date,Employment Type,Pay Rate,Pay Basis,Reports To,Hire Source,Offer Accepted,Background Check", csvRows[0]);
+  check("…one row per hire, with US dates and hourly pay", csvRows.some((l) => l.startsWith("Avery,Jordan,avery@example.test,256-555-0100,Onboarding Teller,Retail,\"Main branch, 201 Court St, Florence, AL\",02/01/2027,Full-time,19.5,Hourly,Morgan Hale,BankJobz,")), csvRows);
+  check("…and a name can't run as a spreadsheet formula", csvRows.some((l) => l.startsWith(`"'=HYPERLINK`)), csvRows.find((l) => /HYPERLINK/.test(l)));
+  await sql`UPDATE applications SET name = 'Blake Rivers' WHERE id = ${hB}`;
+  res = await fetch(`${BASE}/api/employer/onboarding.csv`);
+  check("…signed in only", res.status === 401);
+
+  // ================================================================
+  section("Onboarding: Checkr background checks (partner connection)");
+  r = await call("POST", "/api/employer/checkr/connect", { token: keyA, body: { mode: "signup" } });
+  const [{ checkr_state: ckState }] = await sql`SELECT checkr_state FROM employers WHERE id = ${obEmp.id}`;
+  check("Connect sends them to Checkr's sign-up with BankJobz's client id and a one-time state", r.status === 200
+    && r.data.url === `http://localhost:${CHECKR_PORT}/authorize/checkr_client_e2e/signup?scope=read_write&state=${ckState}` && ckState.length >= 30, r.data);
+  r = await call("POST", "/api/employer/checkr/connect", { token: keyA, body: { mode: "signin" } });
+  check("…or sign-in for banks that already use Checkr (with a fresh state)", /\/signin\?/.test(r.data.url) && !r.data.url.includes(ckState));
+  const [{ checkr_state: ckState2 }] = await sql`SELECT checkr_state FROM employers WHERE id = ${obEmp.id}`;
+  const grant = fakeCheckr.issueCode("acct_shoals_1");
+  res = await fetch(`${BASE}/api/checkr/callback?code=${grant.code}&state=${ckState}`, { redirect: "manual" });
+  check("an old or made-up state is refused", res.status === 302 && /checkr=expired#onboarding$/.test(res.headers.get("location")), res.headers.get("location"));
+  res = await fetch(`${BASE}/api/checkr/callback?code=${grant.code}&state=${ckState2}`, { redirect: "manual" });
+  let [ckEmp] = await sql`SELECT checkr_token, checkr_account_id, checkr_credentialed, checkr_state FROM employers WHERE id = ${obEmp.id}`;
+  check("Checkr's redirect back saves the connection, pending Checkr's review", res.status === 302 && /\?checkr=pending#onboarding$/.test(res.headers.get("location"))
+    && ckEmp.checkr_account_id === "acct_shoals_1" && ckEmp.checkr_credentialed === false && ckEmp.checkr_state === null, [res.headers.get("location"), ckEmp]);
+  check("the Checkr token is stored encrypted, never as-is", ckEmp.checkr_token?.startsWith("v1.") && !ckEmp.checkr_token.includes(grant.token));
+  res = await fetch(`${BASE}/api/checkr/callback?code=${grant.code}&state=${ckState2}`, { redirect: "manual" });
+  check("the state works once", /checkr=expired/.test(res.headers.get("location")));
+  r = await call("GET", "/api/employer", { token: keyA });
+  check("the dashboard never sends the token to the browser", !JSON.stringify(r.data).includes("v1.") && !JSON.stringify(r.data).includes(grant.token));
+  r = await call("POST", `/api/employer/onboarding/${hA}/check`, { token: keyA, body: { package: "bank_standard" } });
+  check("ordering waits until Checkr approves the account", r.status === 409 && /reviewing your account/.test(r.data.error), r.data);
+  r = await checkrWebhook("account.credentialed", { id: "acct_shoals_1", object: "account" }, { account_id: "acct_shoals_1" }, { sign: false });
+  check("Checkr updates must carry Checkr's signature", r.status === 401);
+  r = await checkrWebhook("account.credentialed", { id: "acct_shoals_1", object: "account" }, { account_id: "acct_shoals_1" }, { id: "evt_cred_1" });
+  const dup = await checkrWebhook("account.credentialed", { id: "acct_shoals_1", object: "account" }, { account_id: "acct_shoals_1" }, { id: "evt_cred_1" });
+  check("\"account credentialed\" opens ordering (and repeats are ignored)", r.status === 200 && dup.data.duplicate === true
+    && (await sql`SELECT checkr_credentialed FROM employers WHERE id = ${obEmp.id}`)[0].checkr_credentialed === true);
+  fakeCheckr.state.accounts.get(grant.token).authorized = true;
+  r = await call("GET", "/api/employer/checkr/packages", { token: keyA });
+  check("packages come from their own Checkr account", r.status === 200 && r.data.packages.map((p) => p.slug).join() === "bank_standard,bank_credit", r.data);
+  fakeCheckr.state.hierarchy = true;
+  r = await call("GET", "/api/employer/checkr/packages", { token: keyA });
+  check("…or from their Account Hierarchy nodes when they use it", r.data.packages.length === 1 && r.data.packages[0].node === "HQ" && r.data.packages[0].slug === "hq_package", r.data);
+  fakeCheckr.state.hierarchy = false;
+  const ckReqs = fakeCheckr.state.requests.length;
+  r = await call("POST", `/api/employer/onboarding/${hA}/check`, { token: keyA, body: { package: "bank_credit", package_name: "Bank Standard + Employment Credit" } });
+  const sent = fakeCheckr.state.requests.slice(ckReqs);
+  const candReq = sent.find((x) => x.path === "/v1/candidates"), invReq = sent.find((x) => x.path === "/v1/invitations");
+  check("ordering creates the Checkr candidate (name, email, work location) with their token", r.status === 200 && candReq?.auth === grant.token
+    && candReq.body.first_name === "Avery" && candReq.body.last_name === "Jordan" && candReq.body.email === "avery@example.test"
+    && JSON.stringify(candReq.body.work_locations) === JSON.stringify([{ country: "US", state: "AL", city: "Florence" }]), candReq);
+  check("…then Checkr's invitation for the package (consent and SSN go to Checkr, not BankJobz)", invReq?.body.package === "bank_credit" && invReq.body.candidate_id
+    && !("ssn" in candReq.body) && !("dob" in candReq.body));
+  let chk = r.data.hire.checks[0];
+  check("…and shows as \"invitation sent\"", chk?.status === "invited" && chk.package_name === "Bank Standard + Employment Credit", chk);
+  r = await call("POST", `/api/employer/onboarding/${hA}/check`, { token: keyA, body: { package: "bank_credit" } });
+  check("the same check can't be ordered twice while it's running", r.status === 400);
+  const [ckRow] = await sql`SELECT * FROM background_checks WHERE application_id = ${hA}`;
+  await checkrWebhook("invitation.completed", { id: ckRow.checkr_invitation_id, object: "invitation", status: "completed", candidate_id: ckRow.checkr_candidate_id });
+  check("when the candidate finishes Checkr's form, the check is in progress", (await sql`SELECT status FROM background_checks WHERE id = ${ckRow.id}`)[0].status === "pending");
+  await checkrWebhook("report.created", { id: "rpt_avery_1", object: "report", status: "pending", candidate_id: ckRow.checkr_candidate_id });
+  check("the report is matched to the check", (await sql`SELECT checkr_report_id FROM background_checks WHERE id = ${ckRow.id}`)[0].checkr_report_id === "rpt_avery_1");
+  outbox().length = 0;
+  await checkrWebhook("report.completed", { id: "rpt_avery_1", object: "report", status: "complete", result: "clear", candidate_id: ckRow.checkr_candidate_id });
+  obA = (await call("GET", "/api/employer/onboarding", { token: keyA })).data.hires.find((h) => h.id === hA);
+  const doneMail = lastEmailTo(obEmp.email);
+  check("a Clear result completes the check and ticks \"Background check cleared\"", obA.checks[0].status === "complete" && obA.checks[0].result === "clear"
+    && obA.items.find((i) => i.key === "background_clear").done_at, obA.checks);
+  check("…and emails the employer a link to the report in Checkr (no details in the email)", /Background check complete: Avery Jordan \(Clear\)/.test(doneMail?.subject || "")
+    && doneMail.text.includes(`/candidates/${ckRow.checkr_candidate_id}`), doneMail);
+  outbox().length = 0;
+  await checkrWebhook("report.completed", { id: "rpt_avery_1", object: "report", status: "complete", result: "clear", candidate_id: ckRow.checkr_candidate_id });
+  check("a repeated \"completed\" doesn't email again", !lastEmailTo(obEmp.email));
+  r = await call("POST", `/api/employer/onboarding/${hB}/check`, { token: keyA, body: { package: "bank_standard" } });
+  const [ckB] = await sql`SELECT * FROM background_checks WHERE application_id = ${hB}`;
+  outbox().length = 0;
+  await checkrWebhook("report.completed", { id: "rpt_blake_1", object: "report", status: "complete", result: "consider", candidate_id: ckB.checkr_candidate_id });
+  obB = (await call("GET", "/api/employer/onboarding", { token: keyA })).data.hires.find((h) => h.id === hB);
+  check("a Consider result needs review: no tick, and the email explains the FCRA adverse action steps", obB.checks[0].result === "consider"
+    && !obB.items.find((i) => i.key === "background_clear").done_at && /adverse action/.test(lastEmailTo(obEmp.email)?.text || ""));
+  r = await checkrWebhook("report.completed", { id: "rpt_unknown", object: "report", status: "complete", result: "clear", candidate_id: "cand_not_ours" });
+  check("updates for checks BankJobz didn't order are ignored", r.data.unmatched === true);
+  res = await fetch(`${BASE}/api/employer/onboarding.csv`, { headers: { authorization: `Bearer ${keyA}` } });
+  check("the new-hire file shows the accepted offer date and the check result", /,clear\r\n/.test(await res.text()));
+
+  // Disconnecting
+  await checkrWebhook("token.deauthorized", { object: "token" }, { account_id: "acct_shoals_1" });
+  r = await call("GET", "/api/employer/onboarding", { token: keyA });
+  check("if they disconnect BankJobz in Checkr, ordering stops here too", r.data.checkr.connected === false && r.data.checkr.credentialed === false);
+  r = await call("POST", `/api/employer/onboarding/${hB}/check`, { token: keyA, body: { package: "bank_credit" } });
+  check("…and ordering asks them to connect again", r.status === 409 && /Connect your Checkr account/.test(r.data.error));
+  const g2 = fakeCheckr.issueCode("acct_shoals_1");
+  await call("POST", "/api/employer/checkr/connect", { token: keyA, body: {} });
+  const [{ checkr_state: st3 }] = await sql`SELECT checkr_state FROM employers WHERE id = ${obEmp.id}`;
+  fakeCheckr.state.accounts.get(g2.token).authorized = true;
+  res = await fetch(`${BASE}/api/checkr/callback?code=${g2.code}&state=${st3}`, { redirect: "manual" });
+  check("reconnecting an approved account goes straight to connected", /checkr=connected/.test(res.headers.get("location")));
+  const ckBefore = fakeCheckr.state.requests.length;
+  r = await call("POST", "/api/employer/checkr/disconnect", { token: keyA });
+  check("Disconnect revokes BankJobz's access in Checkr and forgets the token", r.status === 200
+    && fakeCheckr.state.requests.slice(ckBefore).some((x) => x.path === "/oauth/deauthorize" && x.auth === g2.token)
+    && (await sql`SELECT checkr_token FROM employers WHERE id = ${obEmp.id}`)[0].checkr_token === null);
+  const savedCk = process.env.CHECKR_CLIENT_ID;
+  delete process.env.CHECKR_CLIENT_ID;
+  r = await call("GET", "/api/employer/onboarding", { token: keyA });
+  const r3 = await call("POST", "/api/employer/checkr/connect", { token: keyA, body: {} });
+  process.env.CHECKR_CLIENT_ID = savedCk;
+  check("until the site owner sets up Checkr, the option stays hidden", r.data.checkr.available === false && r3.status === 503);
+  await sql`DELETE FROM jobs WHERE id IN (${tellerJob}, ${mloJob})`;
+
+  // ================================================================
   section("Security headers and rate limits");
   const shared = await import("../netlify/lib/shared.mjs");
   const { staticHeaders } = await import("./local-server.mjs");
@@ -2403,6 +2660,6 @@ try {
 } finally {
   console.log(results.join("\n"));
   console.log(`\n${passed} passed, ${failed} failed`);
-  server.close(); fakeStripe.server.close(); registries.server.close(); fakeAi.server.close(); await sql.end?.();
+  server.close(); fakeStripe.server.close(); registries.server.close(); fakeAi.server.close(); fakeCheckr.server.close(); await sql.end?.();
   process.exit(failed ? 1 : 0);
 }

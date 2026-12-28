@@ -1926,8 +1926,56 @@
   }
   const downloadResume = (appId, name, btn) => downloadAuthed(`/api/employer/applications/${appId}/resume`, name || "resume", btn);
 
-  const DASH_TABS = [["overview", "Overview"], ["postings", "Postings"], ["applicants", "Applicants"], ["talent", "Talent pool"], ["billing", "Plan & billing"], ["account", "Account & security"]];
+  const DASH_TABS = [["overview", "Overview"], ["postings", "Postings"], ["applicants", "Applicants"], ["talent", "Talent pool"], ["onboarding", "Onboarding"], ["billing", "Plan & billing"], ["account", "Account & security"]];
   const stars = (n) => [1, 2, 3, 4, 5].map((i) => `<span aria-hidden="true">${i <= (n || 0) ? "★" : "☆"}</span>`).join("");
+
+  // The candidate's offer letter: read it, then accept by typing their name, or decline.
+  async function viewOffer(token) {
+    view.innerHTML = `<div class="wrap narrow"><p>Loading your offer…</p></div>`;
+    let o;
+    try { o = await api(`/api/offer/${encodeURIComponent(token)}`); }
+    catch (err) { view.innerHTML = `<div class="wrap narrow offer-page"><h1>Offer letter</h1><p class="msg error">${esc(err.message)}</p></div>`; return; }
+    const draw = () => {
+      const answered = o.status !== "sent";
+      view.innerHTML = `<div class="wrap narrow offer-page">
+        <p class="eyebrow">Offer letter</p>
+        <h1>${esc(o.title)} at ${esc(o.company)}</h1>
+        ${o.status === "accepted" ? `<p class="msg ok">You accepted this offer${o.signature_name ? `, signed “${esc(o.signature_name)}”` : ""}. A copy is in your email. Congratulations!</p>`
+          : o.status === "declined" ? `<p class="msg">You declined this offer.</p>`
+          : o.status === "expired" ? `<p class="msg error">This offer expired. Reply to the offer email to ask for a new one.</p>`
+          : o.status === "withdrawn" ? `<p class="msg error">This offer was replaced or withdrawn. Check your email for the latest one.</p>` : ""}
+        <article class="panel offer-letter">${o.body.split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("")}</article>
+        ${answered ? "" : `
+          <form class="panel form offer-accept" id="offer-accept">
+            <h2>Accept this offer</h2>
+            <label>Type your full name to sign<input id="offer-sig" autocomplete="name" maxlength="120" placeholder="${esc(o.name)}" required></label>
+            <p class="source-note">Typing your name and clicking Accept is your electronic signature on this letter.</p>
+            <div class="msg" id="offer-msg" hidden></div>
+            <div class="cta-row"><button class="btn" type="submit">Accept offer</button>
+              <button class="linkish" type="button" id="offer-decline-open">Decline</button></div>
+            <div id="offer-decline" hidden>
+              <label>Anything you'd like to tell them? (optional)<textarea id="offer-reason" rows="3" maxlength="500"></textarea></label>
+              <div class="cta-row"><button class="btn secondary" type="button" id="offer-decline-send">Decline offer</button></div>
+            </div>
+          </form>`}
+      </div>`;
+      if (answered) return;
+      const msg = document.getElementById("offer-msg");
+      const send = async (payload, btn) => {
+        btn.disabled = true;
+        try { o = await api(`/api/offer/${encodeURIComponent(token)}`, { method: "POST", body: JSON.stringify(payload) }); draw(); window.scrollTo(0, 0); }
+        catch (err) { showMsg(msg, err.message, true); btn.disabled = false; }
+      };
+      document.getElementById("offer-accept").addEventListener("submit", (e) => {
+        e.preventDefault();
+        send({ decision: "accept", signature: document.getElementById("offer-sig").value }, e.currentTarget.querySelector("button[type=submit]"));
+      });
+      document.getElementById("offer-decline-open").addEventListener("click", () => { document.getElementById("offer-decline").hidden = false; });
+      document.getElementById("offer-decline-send").addEventListener("click", (e) =>
+        send({ decision: "decline", reason: document.getElementById("offer-reason").value }, e.currentTarget));
+    };
+    draw();
+  }
 
   async function viewDashboard(tab) {
     if (!key()) return signedOut();
@@ -1985,7 +2033,7 @@
 
     const renderTab = () => {
       const body = document.getElementById("dash-body");
-      ({ overview: tabOverview, postings: tabPostings, applicants: tabApplicants, talent: tabTalent, billing: tabBilling, account: tabAccount })[state.dashTab](body);
+      ({ overview: tabOverview, postings: tabPostings, applicants: tabApplicants, talent: tabTalent, onboarding: tabOnboarding, billing: tabBilling, account: tabAccount })[state.dashTab](body);
     };
 
     // ----- Overview -----
@@ -2424,6 +2472,184 @@
     }
 
     // ----- Plan & billing -----
+    // ---- Onboarding: offer letter, background check, first-day details, welcome email, checklist
+    async function tabOnboarding(body) {
+      body.innerHTML = `<p class="source-note">Loading…</p>`;
+      let o;
+      try { o = await api("/api/employer/onboarding", { auth: true }); }
+      catch (err) { body.innerHTML = `<p class="msg error">${esc(err.message)}</p>`; return; }
+      const notice = new URLSearchParams(location.search).get("checkr");
+      if (notice) {
+        history.replaceState(null, "", location.pathname + location.hash);
+        say({ connected: "Checkr is connected. You can order background checks from each hire below.",
+          pending: "Checkr is connected. Checkr is reviewing your account; ordering opens as soon as it's approved, usually within a business day.",
+          expired: "That Checkr link expired. Click Connect again.", "in-use": "That Checkr account is already connected to another BankJobz account.",
+          error: "Checkr didn't finish connecting. Try again." }[notice] || "");
+      }
+      const ck = o.checkr;
+      const checkrPanel = !ck.available ? "" : `
+        <section class="panel checkr-panel">
+          <div class="dash-head"><h2>Background and credit checks</h2>
+            ${ck.connected ? `<span class="tag ${ck.credentialed ? "promise" : ""}">${ck.credentialed ? "Checkr connected" : "Checkr reviewing your account"}</span>` : ""}</div>
+          ${ck.connected ? `<p class="source-note">Order checks from each hire below. Checkr emails the candidate to give consent and their details, and bills your Checkr account. Reports and any adverse action steps are in your <a href="${esc(ck.dashboard)}" target="_blank" rel="noopener">Checkr dashboard</a>.
+              <button class="linkish" id="ck-off" type="button">Disconnect</button></p>`
+            : `<p>Run criminal, credit and employment checks through <b>Checkr</b>, right from here. Checkr handles the candidate's consent and the FCRA paperwork, and bills you directly. BankJobz never sees Social Security numbers or report details.</p>
+              <div class="cta-row"><button class="btn" id="ck-signup" type="button">Create a Checkr account</button>
+                <button class="btn secondary" id="ck-signin" type="button">I already use Checkr</button></div>`}
+          <details class="ck-law"><summary>Before you order</summary>
+            <p class="source-note">Some states and cities only allow a criminal background check after a conditional offer, so send the offer letter first. Some also limit employment credit checks, though most have exceptions for financial institutions. Check what applies where the job is. This isn't legal advice.</p></details>
+        </section>`;
+      const stageLabel = { offer: "Offer", hired: "Hired" };
+      const offerLine = (f) => !f ? "Not sent yet."
+        : f.status === "accepted" ? `Accepted ${esc(fmtDate(f.responded_at))}, signed “${esc(f.signature_name)}”.`
+        : f.status === "declined" ? `Declined ${esc(fmtDate(f.responded_at))}.${f.decline_reason ? ` Their note: “${esc(f.decline_reason)}”` : ""}`
+        : f.status === "withdrawn" ? "Withdrawn." : f.status === "expired" ? `Expired ${esc(fmtDate(f.expires_at))} without a reply.`
+        : `Sent ${esc(fmtDate(f.sent_at))}${f.viewed_at ? ", opened" : ""}. Waiting for a reply (expires ${esc(fmtDate(f.expires_at))}).`;
+      const checkLine = (c) => `${esc(c.package_name || c.package)}: <b>${esc({ invited: "invitation sent to the candidate", pending: "in progress",
+        complete: c.result === "clear" ? "Clear" : c.result === "consider" ? "Consider (review in Checkr)" : "complete", suspended: "on hold (Checkr needs something)",
+        dispute: "disputed by the candidate", canceled: "canceled", expired: "invitation expired" }[c.status] || c.status)}</b> · ordered ${esc(fmtDate(c.created_at))}`;
+      const card = (h) => {
+        const done = h.items.filter((i) => i.done_at).length;
+        return `<article class="panel hire-card" data-hire="${h.id}">
+          <div class="hire-top"><div><b class="app-name">${esc(h.name)}</b> <span class="source-note">${esc(h.title)} · ${esc(h.location)}</span></div>
+            <div><span class="tag">${stageLabel[h.status]}</span> <span class="hire-progress">${done} of ${h.items.length} done</span></div></div>
+          <div class="progress-bar" aria-hidden="true"><span style="width:${Math.round((done / h.items.length) * 100)}%"></span></div>
+
+          <details class="hire-sec" data-sec="details"${h.start_date ? "" : " open"}><summary>First-day details${h.start_date ? ` <span class="source-note">· starts ${esc(fmtDate(h.start_date + "T12:00:00Z"))}</span>` : ""}</summary>
+            <form class="form hire-form" data-details>
+              <div class="grid2">
+                <label>Start date<input type="date" name="start_date" value="${esc(h.start_date || "")}"></label>
+                <label>Start time<input name="start_time" maxlength="40" placeholder="8:30 a.m." value="${esc(h.start_time || "")}"></label>
+              </div>
+              <label>Where to report<input name="report_location" maxlength="300" placeholder="Main branch, 201 Court St, Florence, AL" value="${esc(h.report_location || "")}"></label>
+              <div class="grid2">
+                <label>Ask for<input name="report_to" maxlength="120" placeholder="Morgan Hale, Branch Manager" value="${esc(h.report_to || "")}"></label>
+                <label>Department<input name="department" maxlength="120" placeholder="Retail banking" value="${esc(h.department || "")}"></label>
+              </div>
+              <label>What to bring<textarea name="what_to_bring" rows="2" maxlength="600" placeholder="Two forms of ID for your I-9, a voided check for direct deposit">${esc(h.what_to_bring || "")}</textarea></label>
+              <div class="grid2">
+                <label>Pay<input name="pay_rate" inputmode="decimal" placeholder="52000 or 19.50" value="${h.pay_rate ?? ""}"></label>
+                <label>Per<select name="pay_basis"><option value="year"${h.pay_basis !== "hour" ? " selected" : ""}>Year</option><option value="hour"${h.pay_basis === "hour" ? " selected" : ""}>Hour</option></select></label>
+              </div>
+              <div class="cta-row"><button class="btn" type="submit">Save details</button></div>
+            </form>
+          </details>
+
+          <details class="hire-sec" data-sec="offer"${h.offer?.status === "accepted" ? "" : ""}><summary>Offer letter <span class="source-note">· ${offerLine(h.offer)}</span></summary>
+            ${h.offer?.status === "accepted" ? `<p class="source-note">${offerLine(h.offer)}</p>` : `
+              <p class="source-note">The candidate gets a private link to read the letter and accept it by typing their name. You'll get an email when they answer.</p>
+              <div class="cta-row"><button class="btn secondary" type="button" data-offer-draft>${h.offer ? "Write a new letter" : "Write offer letter"}</button>
+                ${h.offer?.status === "sent" ? `<button class="linkish danger" type="button" data-offer-withdraw>Withdraw offer</button>` : ""}</div>
+              <div class="offer-edit" hidden>
+                <label class="field">Letter<textarea data-offer-body rows="16" maxlength="12000"></textarea></label>
+                <div class="cta-row"><button class="btn" type="button" data-offer-send>Send to ${esc(h.name.split(/\s+/)[0])}</button>
+                  <span class="source-note">Sent from BankJobz with your email as reply-to.</span></div>
+              </div>`}
+          </details>
+
+          ${ck.available ? `<details class="hire-sec" data-sec="check"><summary>Background check <span class="source-note">· ${h.checks.length ? checkLine(h.checks[0]).replace(/<[^>]+>/g, "") : "none yet"}</span></summary>
+            ${h.checks.length ? `<ul class="check-list">${h.checks.map((c) => `<li>${checkLine(c)} · <a href="${esc(ck.dashboard)}/candidates/${esc(c.checkr_candidate_id)}" target="_blank" rel="noopener">Open in Checkr</a></li>`).join("")}</ul>` : ""}
+            ${!ck.connected ? `<p class="source-note">Connect Checkr above to order checks.</p>`
+              : !ck.credentialed ? `<p class="source-note">Ordering opens when Checkr approves your account.</p>`
+              : `<div class="cta-row order-row"><select data-pkg aria-label="Checkr package"><option value="">Loading your Checkr packages…</option></select>
+                  <button class="btn" type="button" data-order disabled>Order check</button></div>
+                <p class="source-note">Checkr emails ${esc(h.name.split(/\s+/)[0])} to give consent and enter their details. Results usually take one to three business days.</p>`}
+          </details>` : ""}
+
+          <details class="hire-sec" data-sec="welcome"><summary>Welcome email <span class="source-note">· ${h.welcome_sent_at ? `sent ${esc(fmtDate(h.welcome_sent_at))}${h.reminder_sent_at ? ", reminder sent" : ", reminder goes the day before"}` : "not sent"}</span></summary>
+            <p class="source-note">Sends ${esc(h.name.split(/\s+/)[0])} their start date and time, where to go, who to ask for and what to bring. BankJobz sends a reminder the day before they start.</p>
+            <div class="cta-row"><button class="btn secondary" type="button" data-welcome${h.start_date ? "" : " disabled"}>${h.welcome_sent_at ? "Send again" : "Send welcome email"}</button>
+              ${h.start_date ? "" : `<span class="source-note">Save a start date first.</span>`}</div>
+          </details>
+
+          <details class="hire-sec" data-sec="checklist" open><summary>Checklist</summary>
+            <ul class="hire-checklist">${h.items.map((i) => `<li>
+              <label class="check-line"><input type="checkbox" data-item="${i.key}"${i.done_at ? " checked" : ""}${i.auto ? " disabled" : ""}>
+                <span><b>${esc(i.label)}</b>${i.done_at ? ` <span class="source-note">· ${esc(fmtDate(i.done_at))}</span>` : ""}<br>
+                <span class="source-note">${esc(i.help)}${i.link ? ` <a href="${esc(i.link)}" target="_blank" rel="noopener">Look up</a>` : ""}</span></span></label></li>`).join("")}</ul>
+          </details>
+        </article>`;
+      };
+      body.innerHTML = `
+        <div class="dash-head"><h2 class="dash-title">Onboarding</h2>
+          ${o.hires.length ? `<button class="btn secondary" id="ob-export" type="button">Download new-hire file</button>` : ""}</div>
+        <p class="source-note">Everyone at the Offer or Hired stage. ${o.hires.length ? "The new-hire file is a CSV you can import into ADP, Paylocity, Paycom, UKG or most payroll and HR systems." : ""}</p>
+        ${checkrPanel}
+        ${o.hires.length ? o.hires.map(card).join("") : `<div class="panel empty-state"><p><b>No hires yet.</b> When you move an applicant to <i>Offer</i> on the Applicants tab, they show up here with an offer letter, background check, first-day details and a checklist.</p></div>`}`;
+      // Keep sections the manager had open across redraws.
+      const reopen = state.obOpen || {};
+      body.querySelectorAll(".hire-card").forEach((c) => (reopen[c.dataset.hire] || []).forEach((s) => { const d = c.querySelector(`[data-sec="${s}"]`); if (d) d.open = true; }));
+      const redraw = (hireId) => {
+        const c = body.querySelector(`[data-hire="${hireId}"]`);
+        if (c) state.obOpen = { ...(state.obOpen || {}), [hireId]: [...c.querySelectorAll(".hire-sec[open]")].map((d) => d.dataset.sec) };
+        tabOnboarding(body);
+      };
+      const act = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (err) { say(err.message); btn.disabled = false; } };
+
+      document.getElementById("ob-export")?.addEventListener("click", (e) =>
+        downloadAuthed("/api/employer/onboarding.csv", `bankjobz-new-hires-${new Date().toISOString().slice(0, 10)}.csv`, e.target));
+      const connect = (mode) => async (e) => act(e.currentTarget, async () => {
+        const r = await api("/api/employer/checkr/connect", { method: "POST", auth: true, body: JSON.stringify({ mode }) });
+        location.href = r.url;
+      });
+      document.getElementById("ck-signup")?.addEventListener("click", connect("signup"));
+      document.getElementById("ck-signin")?.addEventListener("click", connect("signin"));
+      document.getElementById("ck-off")?.addEventListener("click", (e) => {
+        if (!confirmInline(e.currentTarget, "Click again to disconnect Checkr")) return;
+        act(e.currentTarget, async () => { await api("/api/employer/checkr/disconnect", { method: "POST", auth: true }); say("Checkr disconnected."); tabOnboarding(body); });
+      });
+
+      let pkgs = null;
+      const pkgSelects = body.querySelectorAll("[data-pkg]");
+      if (pkgSelects.length) {
+        api("/api/employer/checkr/packages", { auth: true }).then((r) => {
+          pkgs = r.packages;
+          pkgSelects.forEach((sel) => {
+            sel.innerHTML = pkgs.length ? `<option value="">Choose a package…</option>` + pkgs.map((p, i) => `<option value="${i}">${esc(p.name)}${p.node_name ? ` (${esc(p.node_name)})` : ""}</option>`).join("")
+              : `<option value="">No packages in your Checkr account yet</option>`;
+            sel.addEventListener("change", () => { sel.closest(".order-row").querySelector("[data-order]").disabled = sel.value === ""; });
+          });
+        }).catch((err) => pkgSelects.forEach((sel) => { sel.innerHTML = `<option value="">${esc(err.message)}</option>`; }));
+      }
+
+      body.querySelectorAll(".hire-card").forEach((c) => {
+        const id = c.dataset.hire;
+        const base = `/api/employer/onboarding/${id}`;
+        c.querySelector("[data-details]").addEventListener("submit", (e) => {
+          e.preventDefault();
+          const btn = e.currentTarget.querySelector("button[type=submit]");
+          const f = Object.fromEntries(new FormData(e.currentTarget));
+          act(btn, async () => { await api(base, { method: "PUT", auth: true, body: JSON.stringify(f) }); say("First-day details saved."); redraw(id); });
+        });
+        c.querySelector("[data-offer-draft]")?.addEventListener("click", (e) => act(e.currentTarget, async () => {
+          const r = await api(`${base}/offer-draft`, { method: "POST", auth: true, body: "{}" });
+          const box = c.querySelector(".offer-edit");
+          box.hidden = false; box.querySelector("[data-offer-body]").value = r.body; box.querySelector("[data-offer-body]").focus();
+          e.target.disabled = false;
+        }));
+        c.querySelector("[data-offer-send]")?.addEventListener("click", (e) => act(e.currentTarget, async () => {
+          await api(`${base}/offer`, { method: "POST", auth: true, body: JSON.stringify({ body: c.querySelector("[data-offer-body]").value }) });
+          say("Offer letter sent."); redraw(id);
+        }));
+        c.querySelector("[data-offer-withdraw]")?.addEventListener("click", (e) => {
+          if (!confirmInline(e.currentTarget, "Click again to withdraw")) return;
+          act(e.currentTarget, async () => { await api(`${base}/offer/withdraw`, { method: "POST", auth: true }); say("Offer withdrawn."); redraw(id); });
+        });
+        c.querySelector("[data-order]")?.addEventListener("click", (e) => act(e.currentTarget, async () => {
+          const p = pkgs[Number(c.querySelector("[data-pkg]").value)];
+          await api(`${base}/check`, { method: "POST", auth: true, body: JSON.stringify({ package: p.slug, package_name: p.name, node: p.node || null }) });
+          say(`Background check ordered. Checkr is emailing the candidate.`); redraw(id);
+        }));
+        c.querySelector("[data-welcome]")?.addEventListener("click", (e) => act(e.currentTarget, async () => {
+          await api(`${base}/welcome`, { method: "POST", auth: true }); say("Welcome email sent."); redraw(id);
+        }));
+        c.querySelectorAll("[data-item]").forEach((box) => box.addEventListener("change", async () => {
+          try { await api(`${base}/checklist`, { method: "POST", auth: true, body: JSON.stringify({ key: box.dataset.item, done: box.checked }) }); redraw(id); }
+          catch (err) { box.checked = !box.checked; say(err.message); }
+        }));
+      });
+    }
+
     function tabBilling(body) {
       body.innerHTML = `${billingPanel()}
         <p class="source-note">To switch between monthly and yearly, or between card and invoice, use the Hiring plan box on
@@ -3416,6 +3642,8 @@
     else if (h === "welcome") viewWelcome();
     else if (h === "email-link") viewEmailLink();
     else if (h === "dashboard") viewDashboard();
+    else if (h === "onboarding") { history.replaceState(null, "", location.pathname + location.search + "#dashboard"); viewDashboard("onboarding"); }
+    else if (h.startsWith("offer/")) viewOffer(h.slice(6));
     else if (h === "profile") viewProfile();
     else if (h === "matches") viewMatches();
     else if (h === "saved") viewSaved();

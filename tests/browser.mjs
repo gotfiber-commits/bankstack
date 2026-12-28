@@ -869,6 +869,87 @@ try {
   check("employers already writing a posting don't see the reel", (await signedInPost.locator(".post-reel").count()) === 0);
   await signedInPost.close();
 
+  section("Onboarding tab: offer letter, Checkr, welcome email, checklist");
+  const obKey = await employerToken("onboard@riverbank.test", "River Bank");
+  const [{ id: obEmpId }] = await stack.sql`SELECT id FROM employers WHERE email = 'onboard@riverbank.test'`;
+  const [{ id: obJobId }] = await stack.sql`INSERT INTO jobs (employer_id, title, company, location, category, summary, status, posted_at, expires_at)
+    VALUES (${obEmpId}, 'Personal Banker', 'River Bank', 'Decatur, AL', 'branch-retail', 'Onboarding browser test.', 'open', now(), now() + interval '30 days') RETURNING id`;
+  const [{ id: obAppId }] = await stack.sql`INSERT INTO applications (job_id, name, email, status, status_changed_at)
+    VALUES (${obJobId}, 'Riley Stone', 'riley@example.test', 'offer', now()) RETURNING id`;
+  const ob = await pageAs("bankstack.key", obKey);
+  await ob.goto(BASE + "/#onboarding");
+  await ob.waitForSelector(".hire-card");
+  check("#onboarding opens the dashboard on the Onboarding tab, with the hire", (await ob.getAttribute('[data-dtab="onboarding"]', "aria-current")) === "page"
+    && (await ob.textContent(".hire-card .app-name")) === "Riley Stone" && /0 of 8 done/.test(await ob.textContent(".hire-progress")));
+  check("Checkr is offered: create an account or connect an existing one", await ob.isVisible("#ck-signup") && await ob.isVisible("#ck-signin"));
+  await ob.fill('.hire-card [name="start_date"]', "2027-03-01");
+  await ob.fill('.hire-card [name="start_time"]', "8:30 a.m.");
+  await ob.fill('.hire-card [name="report_location"]', "Decatur branch, 100 Bank St");
+  await ob.fill('.hire-card [name="what_to_bring"]', "Two forms of ID");
+  await ob.fill('.hire-card [name="pay_rate"]', "48000");
+  await ob.click('.hire-card [data-details] button[type=submit]');
+  await ob.waitForSelector("#act-msg:has-text('First-day details saved')");
+  await ob.waitForSelector(".hire-progress:has-text('1 of 8 done')");
+  check("saving details ticks the start date", (await ob.textContent('[data-sec="details"] summary')).includes("starts"));
+  await ob.click('[data-sec="offer"] summary');
+  await ob.click("[data-offer-draft]");
+  await ob.waitForFunction(() => document.querySelector("[data-offer-body]")?.value.startsWith("Dear Riley,"));
+  check("Write offer letter drafts it with the saved pay", /\$48,000 per year/.test(await ob.inputValue("[data-offer-body]")));
+  await shot(ob, "07a-onboarding-offer");
+  await ob.click("[data-offer-send]");
+  await ob.waitForSelector("#act-msg:has-text('Offer letter sent')");
+  check("…and the offer shows as sent", /Sent .*Waiting for a reply/.test(await ob.textContent('[data-sec="offer"] summary')));
+  const offerLink = [...stack.outbox()].reverse().find((m) => m.to === "riley@example.test")?.text.match(/(#offer\/of_[A-Za-z0-9_-]+)/)?.[1];
+  const candOffer = await newPage();
+  await candOffer.goto(BASE + "/" + offerLink);
+  await candOffer.waitForSelector(".offer-letter");
+  check("the candidate's link shows the letter and an Accept form", (await candOffer.textContent("h1")) === "Personal Banker at River Bank" && await candOffer.isVisible("#offer-sig"));
+  await candOffer.fill("#offer-sig", "Somebody Else");
+  await candOffer.click("#offer-accept button[type=submit]");
+  await candOffer.waitForSelector("#offer-msg:not([hidden])");
+  check("signing with another name is refused", /own name/.test(await candOffer.textContent("#offer-msg")));
+  await candOffer.fill("#offer-sig", "Riley Stone");
+  await candOffer.click("#offer-accept button[type=submit]");
+  await candOffer.waitForSelector(".msg.ok");
+  check("accepting shows a confirmation and removes the form", /You accepted this offer, signed “Riley Stone”/.test(await candOffer.textContent(".msg.ok")) && (await candOffer.locator("#offer-accept").count()) === 0);
+  await shot(candOffer, "07b-offer-accepted");
+  await candOffer.close();
+  await ob.goto(BASE + "/#home"); await ob.goto(BASE + "/#onboarding");
+  await ob.waitForSelector(".hire-card");
+  check("the employer sees Accepted, Hired, and the step ticked", /Accepted .*signed “Riley Stone”/.test(await ob.textContent('[data-sec="offer"] summary'))
+    && (await ob.textContent(".hire-card .tag")) === "Hired" && /2 of 8 done/.test(await ob.textContent(".hire-progress")));
+  await ob.click('[data-sec="welcome"] summary');
+  await ob.click("[data-welcome]");
+  await ob.waitForSelector("#act-msg:has-text('Welcome email sent')");
+  check("the welcome email goes to the new hire", [...stack.outbox()].some((m) => m.to === "riley@example.test" && /Welcome to River Bank/.test(m.subject)));
+  await ob.check('[data-item="i9"]');
+  await ob.waitForSelector(".hire-progress:has-text('4 of 8 done')");
+  check("ticking a checklist step updates the progress", (await ob.locator('[data-item="i9"]:checked').count()) === 1);
+  // Checkr: connect, come back, order
+  await ob.click("#ck-signup");
+  await ob.waitForURL(/\/authorize\/checkr_client_e2e\/signup\?scope=read_write&state=/);
+  check("Create a Checkr account goes to Checkr's sign-up", ob.url().includes("/authorize/checkr_client_e2e/signup"));
+  const ckState = new URL(ob.url()).searchParams.get("state");
+  const ckGrant = stack.fakeCheckr.issueCode("acct_riverbank");
+  stack.fakeCheckr.state.accounts.get(ckGrant.token).authorized = true;
+  await ob.goto(`${BASE}/api/checkr/callback?code=${ckGrant.code}&state=${ckState}`);
+  await ob.waitForSelector(".checkr-panel .tag");
+  check("coming back from Checkr shows it connected", /Checkr is connected/.test(await ob.textContent("#act-msg")) && (await ob.textContent(".checkr-panel .tag")) === "Checkr connected"
+    && !ob.url().includes("checkr="));
+  await ob.click('[data-sec="check"] summary');
+  await ob.waitForFunction(() => document.querySelectorAll("[data-pkg] option").length > 2);
+  await ob.selectOption("[data-pkg]", "1");
+  await ob.click("[data-order]");
+  await ob.waitForSelector("#act-msg:has-text('Background check ordered')");
+  check("ordering a check shows \"invitation sent\"", /Employment Credit: invitation sent to the candidate/.test(await ob.textContent('[data-sec="check"]')));
+  await shot(ob, "07c-onboarding-checkr");
+  const [bc] = await stack.sql`SELECT checkr_candidate_id FROM background_checks WHERE application_id = ${obAppId}`;
+  await stack.checkrWebhook("report.completed", { id: "rpt_riley", object: "report", status: "complete", result: "clear", candidate_id: bc.checkr_candidate_id });
+  await ob.goto(BASE + "/#home"); await ob.goto(BASE + "/#onboarding");
+  await ob.waitForSelector(".hire-card");
+  check("a Clear result shows and ticks the checklist", /Clear/.test(await ob.textContent('[data-sec="check"] summary')) && /5 of 8 done/.test(await ob.textContent(".hire-progress")));
+  await ob.close();
+
   section("Pay-transparency check on the post form");
   const ptKey = await employerToken("pat@paycheck.test", "Paycheck Savings Bank");
   const pt = await pageAs("bankstack.key", ptKey);

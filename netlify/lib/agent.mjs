@@ -22,6 +22,7 @@
 //
 // Every email is sent at most once per application and stage (timestamps on the row), so a
 // rerun of the daily job never double-sends. Employers can turn their reminders off.
+import { welcomeEmail } from "./onboarding.mjs";
 import { db, siteUrl, BRAND } from "./shared.mjs";
 import { sendEmail, layout, esc } from "./email.mjs";
 import { aiEnabled, askClaude, underAiLimit } from "./ai.mjs";
@@ -116,7 +117,7 @@ const jobLines = (base, jobs) => jobs.map((j) => `- ${j.title}, ${j.company}: ${
 export async function runAgent({ weekly = new Date().getUTCDay() === 1 } = {}) {
   const sql = db();
   const base = siteUrl();
-  const out = { hr_reminders: 0, final_reminders: 0, checkins: 0, closed_notices: 0, candidate_nudges: 0, weekly_reports: 0 };
+  const out = { hr_reminders: 0, final_reminders: 0, checkins: 0, closed_notices: 0, candidate_nudges: 0, weekly_reports: 0, start_reminders: 0 };
 
   // 1. Reply reminders to employers, grouped into one email each.
   const waiting = await sql`
@@ -261,6 +262,21 @@ export async function runAgent({ weekly = new Date().getUTCDay() === 1 } = {}) {
       out.weekly_reports++;
     }
   }
+  // 6. New hires starting tomorrow get a reminder of their first-day details (once, after a welcome email).
+  try {
+    const starting = await sql`
+      SELECT o.application_id, o.start_date, o.start_time, o.report_location, o.report_to, o.what_to_bring,
+             a.name, a.email, j.title, j.company, j.location, e.email AS emp_email, e.contact_name
+      FROM onboarding o JOIN applications a ON a.id = o.application_id JOIN jobs j ON j.id = a.job_id JOIN employers e ON e.id = j.employer_id
+      WHERE o.start_date = (now() AT TIME ZONE 'America/Chicago')::date + 1 AND o.welcome_sent_at IS NOT NULL
+        AND o.reminder_sent_at IS NULL AND a.status = 'hired'`;
+    for (const h of starting) {
+      await sendEmail(welcomeEmail({ app: h, job: h, ob: h, employer: { email: h.emp_email, contact_name: h.contact_name }, reminder: true }));
+      await sql`UPDATE onboarding SET reminder_sent_at = now() WHERE application_id = ${h.application_id}`;
+      out.start_reminders++;
+    }
+  } catch (err) { if (!/relation "onboarding" does not exist/.test(String(err.message))) throw err; }
+
   return out;
 }
 

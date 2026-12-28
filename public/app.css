@@ -926,3 +926,31 @@ table.mini .num { text-align: right; padding-left: 0.5rem; white-space: nowrap; 
   .post-split { grid-template-columns: 1fr; gap: 1.75rem; }
   .post-reel { max-width: 30rem; }
 }
+
+/* Onboarding tab */
+.checkr-panel p { margin: 0.4rem 0; }
+.ck-law { margin-top: 0.6rem; }
+.hire-card { display: grid; gap: 0.6rem; }
+.hire-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
+.hire-progress { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+.progress-bar { height: 6px; border-radius: 3px; background: var(--surface); overflow: hidden; }
+.progress-bar span { display: block; height: 100%; background: #2f9e5b; transition: width 0.3s ease; }
+.hire-sec { border-top: 1px solid var(--line); padding-top: 0.6rem; }
+.hire-sec > summary { font-weight: 700; color: var(--fg); font-size: 0.95rem; }
+.hire-sec > summary .source-note { font-weight: 400; }
+.hire-form { display: grid; gap: 0.7rem; margin-top: 0.7rem; }
+.hire-form label, .offer-edit label { display: grid; gap: 0.3rem; font-weight: 600; font-size: 0.9rem; }
+.hire-form .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.7rem; }
+.offer-edit { margin-top: 0.7rem; display: grid; gap: 0.6rem; }
+.offer-edit textarea { width: 100%; font-family: inherit; line-height: 1.5; }
+.check-list, .hire-checklist { list-style: none; margin: 0.5rem 0; padding: 0; display: grid; gap: 0.55rem; }
+.hire-checklist .check-line { display: flex; gap: 0.6rem; align-items: flex-start; }
+.hire-checklist input { margin-top: 0.25rem; }
+.order-row select { min-width: 16rem; }
+.offer-page { padding-block: 2rem 3rem; display: grid; gap: 1rem; }
+.offer-letter p { margin: 0 0 0.9rem; line-height: 1.6; }
+.offer-accept { display: grid; gap: 0.7rem; }
+.offer-accept label { display: grid; gap: 0.3rem; font-weight: 600; }
+@media (max-width: 640px) { .hire-form .grid2 { grid-template-columns: 1fr; } .order-row select { min-width: 0; width: 100%; } }
+.msg.ok { background: #eaf5ee; color: #173d27; border: 1px solid #b9dfc7; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .msg.ok { background: #12301f; color: #bfe7cd; border-color: #2f6b47; } }

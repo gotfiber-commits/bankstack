@@ -29,6 +29,7 @@ import QRCode from "qrcode";
 import { planSummary, publishPostings, closePostings, setPlanCancel, setPlanBilling, BillingError } from "../lib/billing.mjs";
 import { startPlanForPosting } from "../lib/claims.mjs";
 import { stageEmail, draftReply } from "../lib/agent.mjs";
+import { handleOnboarding } from "../lib/onboarding-routes.mjs";
 
 async function notifySecurity(to, what) {
   await sendEmail({
@@ -57,6 +58,9 @@ export default async (req) => {
   if (!employer) return fail("You've been signed out. Sign in again to continue.", 401);
   const sql = db();
   const path = new URL(req.url).pathname.replace(/\/+$/, "");
+  if (path.startsWith("/api/employer/onboarding") || path.startsWith("/api/employer/checkr/")) {
+    return handleOnboarding(req, employer, sql, path);
+  }
 
   // Overview
   if (req.method === "GET" && path === "/api/employer") {
